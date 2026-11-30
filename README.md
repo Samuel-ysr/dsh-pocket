@@ -1,9 +1,10 @@
-﻿# 口袋 DSH（DshPocket）
+# 口袋 DSH（DshPocket）
 
 一个极简聊天客户端，**iOS 和 Android 都有**，两种用法：
 
 - **连你自己电脑上的 DSH**：手机发一句，电脑上的 agent 干活——读文件、跑命令、有记忆，等于遥控本鲸。
 - **直连模型 API**：填个 API key 就能聊，不用电脑开机，支持流式逐字输出（OpenAI 兼容协议，DeepSeek / OpenAI 都行）。
+- **能发图片**：从相册选图，自动压到长边 1280 / JPEG 75% 再发；DSH 模式电脑上的 agent 能直接看图，API 模式走多模态模型。
 
 界面只有三屏：**对话列表**、**聊天**、**设置**。没有账号、没有云端，数据都在本机。聊天支持**发图片**（从相册选，自动压到长边 1280、JPEG 75 再发）。
 
@@ -73,7 +74,7 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 
 **1. 拿到 APK**
 
-- Release 页面下载 `DshPocket-v0.4.x.apk`
+- Release 页面下载 `DshPocket-v0.5.0.apk`
 - 或者仓库 Actions → `build-apk` → 底部 Artifacts 下载
 
 **2. 安装**
@@ -85,7 +86,7 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 APK 已经用 debug 密钥签过名（v2 签名块），**能直接装、能覆盖升级**，也可以用 `adb install` 装：
 
 ```bash
-adb install DshPocket-v0.4.0.apk
+adb install DshPocket-v0.5.0.apk
 ```
 
 > debug 签名只适合自己用。要上架 Google Play 得自己生成正式 keystore 并配置 `signingConfigs`。
@@ -225,6 +226,23 @@ node tools/issue-cookie.mjs 127.0.0.1:53629 .\cookie.txt 20
 - 标题自动取第一条消息的前 24 个字
 - 对话存在手机本地（`Application Support/conversations.json`），杀进程、重启手机都还在
 
+### 发图片
+
+聊天页输入框左边有个选图按钮（iOS 是相册图标，Android 是一个「图」字），流程：
+
+1. 点它 → 从系统相册选一张
+2. 输入框上方出现缩略图和「取消」，可以反悔
+3. 写不写文字都行，点发送，图片和文字一起出去
+
+两个模式的处理不一样：
+
+| 模式 | 怎么发 | 谁能看 |
+| --- | --- | --- |
+| DSH | `session/prompt` 的 `image` 内容块（base64） | 电脑上的 agent 能直接看图 |
+| API | OpenAI 兼容的 `image_url`（data URL） | 模型必须支持视觉，如 `deepseek-flash`、`gpt-4o-mini` |
+
+图片会**随对话一起存在本地**，所以带图的对话在 `conversations.json` 里会明显变大。
+
 ### 常见问题
 
 | 现象 | 原因 / 处理 |
@@ -235,6 +253,8 @@ node tools/issue-cookie.mjs 127.0.0.1:53629 .\cookie.txt 20
 | `HTTP 401`（API 模式） | key 填错或被作废 |
 | 一直「连接中…」 | 检查地址有没有写 `http://`，端口对不对 |
 | 装完点图标闪退 | 签名过期，重新签 |
+| 发图后模型说看不到 | 该模型不支持视觉，换 `deepseek-flash`、`gpt-4o-mini` 这类多模态 |
+| 发图很慢或失败 | 图片太大，先确认走的是 App 内的选图（会自动压缩），别用文件分享绕过 |
 
 ---
 
@@ -283,6 +303,17 @@ POST /api/session/prompt
 ```
 
 `requestId` 是必填的，用来和事件流里的回显对账。
+
+`content` 是个数组，除了文本块还能放图片块——App 发图走的就是这个：
+
+```json
+"content": [
+  {"type":"text","text":"这张图里是什么"},
+  {"type":"image","mediaType":"image/jpeg","data":"<base64>","name":"photo.jpg"}
+]
+```
+
+host 会把 base64 提升成持久化附件引用，之后 agent 读图用的就是那个引用。
 
 **④ 订阅事件流**
 
@@ -334,6 +365,17 @@ App 先插一个空的 assistant 气泡，每收到一个 delta 就往尾巴上�
 
 **历史截断**：长对话直接全塞进去会很贵，所以只带**最近 16 条**、且总字数不超过 **12000**，从最新往旧累加，超了就停。DSH 模式不需要这一步——上下文在电脑那边管。
 
+**带图片时**，那一条消息的 `content` 从字符串变成数组：
+
+```json
+[
+  {"type":"text","text":"这张图里是什么"},
+  {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}
+]
+```
+
+这是 OpenAI 兼容协议的标准写法，DeepSeek、OpenAI 的多模态模型都认。
+
 ### 3.3 本地存档
 
 对话存成一个 JSON：
@@ -344,7 +386,7 @@ App 先插一个空的 assistant 气泡，每收到一个 delta 就往尾巴上�
   "title": "第一条消息的前 24 字",
   "mode": "api",
   "dshSessionId": "session-...",
-  "messages": [{"role": "user", "text": "...", "date": "..."}],
+  "messages": [{"role": "user", "text": "...", "date": "...", "image": "<base64，可选>"}],
   "updatedAt": "..."
 }]
 ```
@@ -400,6 +442,8 @@ tools/                         DSH 协议探测、Host 改写代理、发放 Coo
 - 只渲染文本：图片、工具调用、审批请求都还没做
 - 没有多设备同步，对话只在这台手机上
 - DSH 的私有协议随版本可能变，升级后可能要跟着改
+- 图片直接以 base64 存在对话 JSON 里，一条带图的对话可能几百 KB，消息多了文件会变大
+- 发图依赖模型的多模态能力，纯文本模型（如 `deepseek-v4-pro`）收到图片会报错
 - Android 包用 debug 签名，自己用没问题，上架需要换正式 keystore
 - Android 端还没做「一键切模式」的独立入口，模式在设置页里选
 
