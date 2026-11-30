@@ -1,12 +1,21 @@
 import SwiftUI
 
 struct ChatView: View {
+    let conversationID: UUID
+
     @EnvironmentObject private var store: SettingsStore
     @EnvironmentObject private var client: ChatClient
-    @Binding var showSettings: Bool
+    @EnvironmentObject private var history: HistoryStore
+    @Environment(\.dismiss) private var dismiss
 
     @State private var draft = ""
+    @State private var showSettings = false
+    @State private var opened = false
     @FocusState private var inputFocused: Bool
+
+    private var title: String {
+        history.conversation(id: conversationID)?.title ?? "对话"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,28 +24,45 @@ struct ChatView: View {
             messageList
             composer
         }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .task {
+            guard !opened else { return }
+            opened = true
+            await openConversation()
+        }
+        .onChange(of: client.messages) { _ in persist() }
+        .onChange(of: client.activeSessionId) { _ in persist() }
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .environmentObject(store)
+                .environmentObject(client)
+                .preferredColorScheme(.dark)
+        }
     }
 
     // MARK: - 顶栏
 
     private var header: some View {
         HStack(spacing: 10) {
-            StatusDot(state: client.state)
-            Text("口袋 DSH")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.text)
-
-            Spacer()
-
             Button {
-                Task { await client.startNewChat() }
+                dismiss()
             } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 16, weight: .medium))
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.textDim)
                     .frame(width: 34, height: 34)
             }
-            .disabled(!client.state.isReady)
+
+            StatusDot(state: client.state)
+
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+
+            Spacer()
 
             Button {
                 showSettings = true
@@ -47,8 +73,8 @@ struct ChatView: View {
                     .frame(width: 34, height: 34)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(Theme.background)
     }
 
@@ -75,7 +101,7 @@ struct ChatView: View {
 
                     if case .failed(let reason) = client.state {
                         ErrorBanner(text: reason) {
-                            Task { await client.connect(settings: store.settings) }
+                            Task { await openConversation() }
                         }
                         .id("error")
                     }
@@ -173,6 +199,28 @@ struct ChatView: View {
         draft = ""
         Task { await client.send(text) }
     }
+
+    // MARK: - 打开与存档
+
+    private func openConversation() async {
+        guard let conversation = history.conversation(id: conversationID) else { return }
+        await client.open(conversation, settings: store.settings)
+    }
+
+    private func persist() {
+        var conversation = history.conversation(id: conversationID)
+            ?? Conversation(mode: store.settings.mode)
+        conversation.id = conversationID
+
+        conversation.mode = store.settings.mode
+        conversation.dshSessionId = client.activeSessionId
+        conversation.messages = client.messages.map { message in
+            StoredMessage(role: message.role == .user ? "user" : "assistant",
+                          text: message.text,
+                          date: Date())
+        }
+        history.upsert(conversation)
+    }
 }
 
 // MARK: - 气泡
@@ -255,7 +303,7 @@ struct ErrorBanner: View {
             }
             .foregroundStyle(Theme.danger)
 
-            Button("重试连接", action: retry)
+            Button("重试", action: retry)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.accent)
         }

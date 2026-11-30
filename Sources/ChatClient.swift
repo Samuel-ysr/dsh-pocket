@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 enum ChatError: LocalizedError {
     case message(String)
@@ -50,6 +50,8 @@ final class ChatClient: ObservableObject {
     @Published private(set) var messages: [ChatMessage] = []
     @Published private(set) var state: ConnectionState = .idle
     @Published private(set) var isBusy = false
+    /// DSH 模式：当前电脑上的会话 id（建好或复用后写入，供本地存档记住）
+    @Published private(set) var activeSessionId: String?
     /// 单次请求的错误（不影响连接状态，展示后清掉）
     @Published var lastError: String?
 
@@ -83,11 +85,35 @@ final class ChatClient: ObservableObject {
 
     // MARK: - 对外接口
 
+    /// 打开一段历史对话：把存档的消息放回来，并连上对应的后端
+    func open(_ conversation: Conversation, settings: DshSettings) async {
+        mode = conversation.mode
+        lastError = nil
+        messages = conversation.messages.enumerated().map { index, stored in
+            ChatMessage(id: index,
+                        role: stored.role == "user" ? .user : .assistant,
+                        text: stored.text)
+        }
+        nextLocalId = conversation.messages.count
+        activeSessionId = nil
+
+        switch conversation.mode {
+        case .api:
+            apiBase = settings.apiBase
+            apiKey = settings.apiKey
+            model = settings.model
+            state = settings.isValid ? .ready : .failed("请先在设置里填 API 地址和 key")
+        case .dsh:
+            await connectDSH(settings: settings, existingSessionId: conversation.dshSessionId)
+        }
+    }
+
     func connect(settings: DshSettings) async {
         mode = settings.mode
         messages = []
         lastError = nil
         nextLocalId = 0
+        activeSessionId = nil
 
         switch settings.mode {
         case .dsh:
@@ -140,7 +166,9 @@ final class ChatClient: ObservableObject {
         socket?.cancel(with: .goingAway, reason: nil)
         receiveTask?.cancel()
         do {
-            sessionId = try await createSession()
+            let created = try await createSession()
+            sessionId = created
+            activeSessionId = created
             try await openEventStream()
         } catch {
             state = .failed(error.localizedDescription)
@@ -154,13 +182,14 @@ final class ChatClient: ObservableObject {
         socket = nil
         followStreamId = nil
         sessionId = nil
+        activeSessionId = nil
         isBusy = false
         if case .ready = state { state = .idle }
     }
 
     // MARK: - DSH 模式
 
-    private func connectDSH(settings: DshSettings) async {
+    private func connectDSH(settings: DshSettings, existingSessionId: String? = nil) async {
         guard let parsed = DshSettings.parse(settings.server, token: settings.token),
               let url = URL(string: parsed.server) else {
             state = .failed("请先在设置里填写服务器地址和令牌")
@@ -175,7 +204,14 @@ final class ChatClient: ObservableObject {
 
         do {
             cookie = try await exchangeToken(for: url, token: parsed.token)
-            sessionId = try await createSession()
+            if let existingSessionId, !existingSessionId.isEmpty {
+                sessionId = existingSessionId
+                activeSessionId = existingSessionId
+            } else {
+                let created = try await createSession()
+                sessionId = created
+                activeSessionId = created
+            }
             state = .ready
             try await openEventStream()
         } catch {

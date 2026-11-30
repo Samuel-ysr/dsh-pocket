@@ -1,14 +1,16 @@
-﻿import SwiftUI
+import SwiftUI
 
 @main
 struct DshPocketApp: App {
     @StateObject private var settingsStore = SettingsStore()
+    @StateObject private var historyStore = HistoryStore()
     @StateObject private var client = ChatClient()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(settingsStore)
+                .environmentObject(historyStore)
                 .environmentObject(client)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
@@ -18,7 +20,6 @@ struct DshPocketApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var client: ChatClient
     @State private var showSettings = false
 
     var body: some View {
@@ -26,15 +27,13 @@ struct RootView: View {
             Theme.background.ignoresSafeArea()
 
             if store.settings.isValid {
-                ChatView(showSettings: $showSettings)
+                ConversationListView()
             } else {
                 OnboardingView(showSettings: $showSettings)
             }
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
-                .environmentObject(store)
-                .environmentObject(client)
                 .preferredColorScheme(.dark)
         }
     }
@@ -67,7 +66,7 @@ struct OnboardingView: View {
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundStyle(Theme.text)
 
-            Text("在手机上连接你的 DSH，随时问一句。")
+            Text("连电脑上的 DSH，或者填 API key 直接聊。")
                 .font(.system(size: 15))
                 .foregroundStyle(Theme.textDim)
                 .multilineTextAlignment(.center)
