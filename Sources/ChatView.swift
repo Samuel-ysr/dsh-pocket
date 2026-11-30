@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ChatView: View {
     @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var client: DshClient
+    @EnvironmentObject private var client: ChatClient
     @Binding var showSettings: Bool
 
     @State private var draft = ""
@@ -79,6 +79,13 @@ struct ChatView: View {
                         }
                         .id("error")
                     }
+
+                    if let lastError = client.lastError {
+                        ErrorBanner(text: lastError) {
+                            client.lastError = nil
+                        }
+                        .id("lastError")
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 18)
@@ -106,7 +113,9 @@ struct ChatView: View {
             Text("问点什么吧")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(Theme.textDim)
-            Text("消息会发到你自己电脑上的 DSH")
+            Text(store.settings.mode == .dsh
+                 ? "消息会发到你自己电脑上的 DSH"
+                 : "直连模型接口，不经过电脑")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.white.opacity(0.3))
         }

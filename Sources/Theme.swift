@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 /// 全局配色与常用样式
 enum Theme {
@@ -14,7 +14,7 @@ enum Theme {
 }
 
 struct StatusDot: View {
-    let state: DshClient.ConnectionState
+    let state: ChatClient.ConnectionState
 
     var color: Color {
         switch state {

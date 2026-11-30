@@ -1,6 +1,6 @@
 import Foundation
 
-enum DshError: LocalizedError {
+enum ChatError: LocalizedError {
     case message(String)
 
     var errorDescription: String? {
@@ -10,7 +10,7 @@ enum DshError: LocalizedError {
     }
 }
 
-/// 拦截重定向：换取 Cookie 的那次请求不能跟随 302，否则拿不到 Set-Cookie。
+/// 拦截重定向：换取 DSH Cookie 的那次请求不能跟随 302，否则拿不到 Set-Cookie。
 final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession,
                     task: URLSessionTask,
@@ -21,9 +21,11 @@ final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// DSH 私有协议客户端：令牌换 Cookie → 建会话 → 发消息 → 订阅事件流
+/// 聊天客户端：两种后端共用一套对外接口
+/// - `.dsh`：令牌换 Cookie → 建会话 → session/prompt 发消息 → remote.mux 订阅事件流
+/// - `.api`：直接打 OpenAI 兼容的 /chat/completions
 @MainActor
-final class DshClient: ObservableObject {
+final class ChatClient: ObservableObject {
     enum ConnectionState: Equatable {
         case idle
         case connecting
@@ -48,7 +50,12 @@ final class DshClient: ObservableObject {
     @Published private(set) var messages: [ChatMessage] = []
     @Published private(set) var state: ConnectionState = .idle
     @Published private(set) var isBusy = false
+    /// 单次请求的错误（不影响连接状态，展示后清掉）
+    @Published var lastError: String?
 
+    private var mode: BackendMode = .dsh
+
+    // DSH 模式
     private var server: URL?
     private var token: String = ""
     private var cookie: String = ""
@@ -58,11 +65,17 @@ final class DshClient: ObservableObject {
     private var receiveTask: Task<Void, Never>?
     private var followStreamId: String?
 
+    // API 模式
+    private var apiBase: String = ""
+    private var apiKey: String = ""
+    private var model: String = "deepseek-chat"
+    private var nextLocalId = 0
+
     private let http: URLSession
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForRequest = 120
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         http = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
@@ -71,86 +84,61 @@ final class DshClient: ObservableObject {
     // MARK: - 对外接口
 
     func connect(settings: DshSettings) async {
-        guard let parsed = DshSettings.parse(settings.server, token: settings.token) else {
-            state = .failed("请先在设置里填写服务器地址和令牌")
-            return
-        }
-        guard let url = URL(string: parsed.server) else {
-            state = .failed("服务器地址格式不对")
-            return
-        }
-
-        await disconnect()
-        server = url
-        token = parsed.token
-        cwd = settings.cwd
+        mode = settings.mode
         messages = []
-        state = .connecting
+        lastError = nil
+        nextLocalId = 0
 
-        do {
-            cookie = try await exchangeToken(for: url, token: parsed.token)
-            sessionId = try await createSession()
+        switch settings.mode {
+        case .dsh:
+            await connectDSH(settings: settings)
+        case .api:
+            apiBase = settings.apiBase
+            apiKey = settings.apiKey
+            model = settings.model
+            guard settings.isValid else {
+                state = .failed("请先填 API 地址、key 和模型名")
+                return
+            }
             state = .ready
-            try await openEventStream()
-        } catch {
-            state = .failed(error.localizedDescription)
         }
     }
 
-    /// 仅校验地址 + 令牌是否可用（设置页的“测试连接”按钮）
     func testConnection(settings: DshSettings) async -> Result<String, Error> {
-        guard let parsed = DshSettings.parse(settings.server, token: settings.token),
-              let url = URL(string: parsed.server) else {
-            return .failure(DshError.message("地址或令牌为空"))
-        }
-        do {
-            let testCookie = try await exchangeToken(for: url, token: parsed.token)
-            let saved = cookie
-            cookie = testCookie
-            defer { cookie = saved }
-            let value = try await rpc("session/list", args: ["_request": [:]])
-            let items = value["items"] as? [[String: Any]] ?? []
-            return .success("连接成功，共有 \(items.count) 个会话")
-        } catch {
-            return .failure(error)
+        switch settings.mode {
+        case .dsh:
+            return await testDSH(settings: settings)
+        case .api:
+            return await testAPI(settings: settings)
         }
     }
 
     func send(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let sessionId, state.isReady else {
-            state = .failed("还没连上，先去设置页填地址和令牌")
+        guard state.isReady else {
+            lastError = "还没连上，先去设置页检查配置"
             return
         }
 
-        // 先乐观显示自己的消息，等事件流回来时会按 seq 去重合并
-        let provisional = ChatMessage(id: Int.max - messages.count, role: .user, text: trimmed)
-        messages.append(provisional)
-        isBusy = true
-
-        do {
-            _ = try await rpc("session/prompt", args: [
-                "request": [
-                    "sessionId": sessionId,
-                    "mode": "queue",
-                    "content": [["type": "text", "text": trimmed]],
-                    "requestId": UUID().uuidString
-                ]
-            ])
-        } catch {
-            isBusy = false
-            messages.removeAll { $0.id == provisional.id }
-            state = .failed(error.localizedDescription)
+        switch mode {
+        case .dsh:
+            await sendViaDSH(trimmed)
+        case .api:
+            await sendViaAPI(trimmed)
         }
     }
 
     func startNewChat() async {
+        lastError = nil
+        messages = []
+        isBusy = false
+        nextLocalId = 0
+
+        guard mode == .dsh else { return }
         guard state.isReady else { return }
         socket?.cancel(with: .goingAway, reason: nil)
         receiveTask?.cancel()
-        messages = []
-        isBusy = false
         do {
             sessionId = try await createSession()
             try await openEventStream()
@@ -170,20 +158,87 @@ final class DshClient: ObservableObject {
         if case .ready = state { state = .idle }
     }
 
-    // MARK: - 鉴权
+    // MARK: - DSH 模式
+
+    private func connectDSH(settings: DshSettings) async {
+        guard let parsed = DshSettings.parse(settings.server, token: settings.token),
+              let url = URL(string: parsed.server) else {
+            state = .failed("请先在设置里填写服务器地址和令牌")
+            return
+        }
+
+        await disconnect()
+        server = url
+        token = parsed.token
+        cwd = settings.cwd
+        state = .connecting
+
+        do {
+            cookie = try await exchangeToken(for: url, token: parsed.token)
+            sessionId = try await createSession()
+            state = .ready
+            try await openEventStream()
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    private func testDSH(settings: DshSettings) async -> Result<String, Error> {
+        guard let parsed = DshSettings.parse(settings.server, token: settings.token),
+              let url = URL(string: parsed.server) else {
+            return .failure(ChatError.message("地址或令牌为空"))
+        }
+        do {
+            let testCookie = try await exchangeToken(for: url, token: parsed.token)
+            let saved = cookie
+            cookie = testCookie
+            defer { cookie = saved }
+            let value = try await rpc("session/list", args: ["_request": [:]])
+            let items = value["items"] as? [[String: Any]] ?? []
+            return .success("连接成功，电脑上共有 \(items.count) 个会话")
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func sendViaDSH(_ text: String) async {
+        guard let sessionId else {
+            lastError = "会话还没建好，重连一次试试"
+            return
+        }
+
+        let provisional = ChatMessage(id: Int.max - messages.count, role: .user, text: text)
+        messages.append(provisional)
+        isBusy = true
+
+        do {
+            _ = try await rpc("session/prompt", args: [
+                "request": [
+                    "sessionId": sessionId,
+                    "mode": "queue",
+                    "content": [["type": "text", "text": text]],
+                    "requestId": UUID().uuidString
+                ]
+            ])
+        } catch {
+            isBusy = false
+            messages.removeAll { $0.id == provisional.id }
+            lastError = error.localizedDescription
+        }
+    }
 
     private func exchangeToken(for base: URL, token: String) async throws -> String {
         if token.hasPrefix("dsh-auth-") { return token }
 
         guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            throw DshError.message("服务器地址解析失败")
+            throw ChatError.message("服务器地址解析失败")
         }
         comps.queryItems = [URLQueryItem(name: "token", value: token)]
-        guard let url = comps.url else { throw DshError.message("令牌无效") }
+        guard let url = comps.url else { throw ChatError.message("令牌无效") }
 
         let (_, response) = try await http.data(for: URLRequest(url: url))
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw DshError.message("服务器没有响应")
+            throw ChatError.message("服务器没有响应")
         }
         if let fields = httpResponse.allHeaderFields as? [String: String],
            let raw = fields["Set-Cookie"] {
@@ -191,19 +246,16 @@ final class DshClient: ObservableObject {
             return value.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if httpResponse.statusCode == 401 {
-            throw DshError.message("令牌被拒绝（DSH 重启后旧令牌会失效，请重新复制带 token 的链接）")
+            throw ChatError.message("令牌被拒绝（DSH 重启后旧令牌失效，重新复制一次带 token 的链接）")
         }
-        throw DshError.message("没有拿到会话凭据（HTTP \(httpResponse.statusCode)）")
+        throw ChatError.message("没有拿到会话凭据（HTTP \(httpResponse.statusCode)）")
     }
 
-    // MARK: - RPC
-
     private func rpc(_ endpoint: String, args: [String: Any]) async throws -> [String: Any] {
-        guard let server else { throw DshError.message("没有设置服务器") }
-        guard var url = URL(string: server.absoluteString + "/api/" + endpoint) else {
-            throw DshError.message("接口地址拼装失败")
+        guard let server else { throw ChatError.message("没有设置服务器") }
+        guard let url = URL(string: server.absoluteString + "/api/" + endpoint) else {
+            throw ChatError.message("接口地址拼装失败")
         }
-        url = URL(string: url.absoluteString.replacingOccurrences(of: "//api/", with: "/api/")) ?? url
 
         let body: [String: Any] = [
             "type": "client-request",
@@ -222,16 +274,16 @@ final class DshClient: ObservableObject {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let hint = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
-            throw DshError.message("HTTP \(status)：\(hint)")
+            throw ChatError.message("HTTP \(status)：\(hint)")
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = json["result"] as? [String: Any] else {
-            throw DshError.message("返回格式不对")
+            throw ChatError.message("返回格式不对")
         }
         if let ok = result["ok"] as? Bool, ok == false {
             let error = result["error"] as? [String: Any]
-            throw DshError.message(error?["message"] as? String ?? "服务端拒绝了请求")
+            throw ChatError.message(error?["message"] as? String ?? "服务端拒绝了请求")
         }
         return result["value"] as? [String: Any] ?? [:]
     }
@@ -241,21 +293,19 @@ final class DshClient: ObservableObject {
             "request": ["cwd": cwd]
         ])
         guard let id = value["sessionId"] as? String else {
-            throw DshError.message("新建会话失败")
+            throw ChatError.message("新建会话失败")
         }
         return id
     }
 
-    // MARK: - 事件流
-
     private func openEventStream() async throws {
-        guard let server, let sessionId else { throw DshError.message("会话未就绪") }
+        guard let server, let sessionId else { throw ChatError.message("会话未就绪") }
 
         var comps = URLComponents(url: server, resolvingAgainstBaseURL: false)
         comps?.scheme = server.scheme == "https" ? "wss" : "ws"
         comps?.path = "/api/remote.mux"
         comps?.query = nil
-        guard let wsURL = comps?.url else { throw DshError.message("事件流地址无效") }
+        guard let wsURL = comps?.url else { throw ChatError.message("事件流地址无效") }
 
         var request = URLRequest(url: wsURL)
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -275,8 +325,7 @@ final class DshClient: ObservableObject {
                 "maxMessages": 100
             ]]]
         ]
-        let text = try jsonString(open)
-        try await task.send(.string(text))
+        try await task.send(.string(try jsonString(open)))
 
         receiveTask = Task { [weak self] in
             await self?.receiveLoop()
@@ -337,8 +386,6 @@ final class DshClient: ObservableObject {
         }
     }
 
-    // MARK: - 事件解析
-
     private func ingest(_ event: [String: Any]) {
         guard let type = event["type"] as? String,
               let seq = event["seq"] as? Int,
@@ -363,7 +410,6 @@ final class DshClient: ObservableObject {
 
         case "turn/end":
             isBusy = false
-            // 事件流回来的真实消息替换掉乐观插入的那条
             messages.removeAll { $0.id > Int.max - 1000 }
 
         default:
@@ -392,8 +438,103 @@ final class DshClient: ObservableObject {
     private func jsonString(_ object: [String: Any]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: object)
         guard let text = String(data: data, encoding: .utf8) else {
-            throw DshError.message("编码失败")
+            throw ChatError.message("编码失败")
         }
         return text
+    }
+
+    // MARK: - API 模式（OpenAI 兼容）
+
+    private func completionURL(_ base: String) -> URL? {
+        var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        if !trimmed.lowercased().hasSuffix("/chat/completions") {
+            trimmed += "/chat/completions"
+        }
+        return URL(string: trimmed)
+    }
+
+    private func apiRequest(settings: DshSettings, messages payload: [[String: Any]]) async throws -> Data {
+        guard let url = completionURL(settings.apiBase) else {
+            throw ChatError.message("API 地址格式不对")
+        }
+        let body: [String: Any] = [
+            "model": settings.model,
+            "stream": false,
+            "messages": payload
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await http.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let error = json["error"] as? [String: Any],
+               let message = error["message"] as? String {
+                throw ChatError.message("HTTP \(status)：\(message)")
+            }
+            let hint = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
+            throw ChatError.message("HTTP \(status)：\(hint)")
+        }
+        return data
+    }
+
+    private func sendViaAPI(_ text: String) async {
+        var settings = DshSettings()
+        settings.mode = .api
+        settings.apiBase = apiBase
+        settings.apiKey = apiKey
+        settings.model = model
+
+        let userMessage = ChatMessage(id: nextLocalId, role: .user, text: text)
+        nextLocalId += 1
+        messages.append(userMessage)
+        isBusy = true
+        defer { isBusy = false }
+
+        let history: [[String: Any]] = messages.map { message in
+            [
+                "role": message.role == .user ? "user" : "assistant",
+                "content": message.text
+            ]
+        }
+
+        do {
+            let data = try await apiRequest(settings: settings, messages: history)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  let message = choices.first?["message"] as? [String: Any],
+                  let content = message["content"] as? String else {
+                throw ChatError.message("模型返回的内容看不懂")
+            }
+            let reply = ChatMessage(id: nextLocalId, role: .assistant, text: content.trimmingCharacters(in: .whitespacesAndNewlines))
+            nextLocalId += 1
+            messages.append(reply)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func testAPI(settings: DshSettings) async -> Result<String, Error> {
+        guard !settings.apiKey.isEmpty else {
+            return .failure(ChatError.message("API key 为空"))
+        }
+        do {
+            let payload: [[String: Any]] = [["role": "user", "content": "ping"]]
+            let data = try await apiRequest(settings: settings, messages: payload)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  choices.first?["message"] is [String: Any] else {
+                return .failure(ChatError.message("接口能通，但返回格式不对"))
+            }
+            let model = json["model"] as? String ?? settings.model
+            return .success("连接成功，模型 \(model) 已响应")
+        } catch {
+            return .failure(error)
+        }
     }
 }

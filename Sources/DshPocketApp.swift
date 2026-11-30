@@ -1,9 +1,9 @@
-import SwiftUI
+﻿import SwiftUI
 
 @main
 struct DshPocketApp: App {
     @StateObject private var settingsStore = SettingsStore()
-    @StateObject private var client = DshClient()
+    @StateObject private var client = ChatClient()
 
     var body: some Scene {
         WindowGroup {
@@ -18,7 +18,7 @@ struct DshPocketApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var client: DshClient
+    @EnvironmentObject private var client: ChatClient
     @State private var showSettings = false
 
     var body: some View {

@@ -8,18 +8,50 @@ struct ChatMessage: Identifiable, Equatable {
         case system
     }
 
-    let id: Int          // 用事件的 seq 做稳定 id
+    let id: Int          // DSH 模式用事件 seq；API 模式用本地递增序号
     let role: Role
     var text: String
 }
 
-/// 连接配置：服务器地址 + 令牌 + 工作目录
+/// 两种后端：遥控电脑上的 DSH，或者直连模型 API（OpenAI 兼容协议）
+enum BackendMode: String, Codable, CaseIterable, Identifiable {
+    case dsh
+    case api
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .dsh: return "电脑上的 DSH"
+        case .api: return "直连模型 API"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .dsh:
+            return "手机上遥控这台电脑干活：能读文件、跑命令、有记忆。需要电脑开机并运行 DSH。"
+        case .api:
+            return "不依赖电脑，填模型 API key 就能聊。只是纯对话，不能碰你电脑上的东西。"
+        }
+    }
+}
+
+/// 连接配置
 struct DshSettings: Codable, Equatable {
+    var mode: BackendMode = .dsh
+
+    // DSH 模式
     var server: String = ""
     var token: String = ""
     var cwd: String = "D:\\dsh\\workspace"
 
-    static let storageKey = "dsh.settings.v1"
+    // API 模式（OpenAI 兼容）
+    var apiBase: String = "https://api.deepseek.com"
+    var apiKey: String = ""
+    var model: String = "deepseek-chat"
+
+    static let storageKey = "dsh.settings.v2"
 
     /// 允许用户直接粘贴带 token 的完整链接：http://127.0.0.1:53629/?token=abc
     static func parse(_ rawInput: String, token rawToken: String) -> (server: String, token: String)? {
@@ -48,7 +80,12 @@ struct DshSettings: Codable, Equatable {
     }
 
     var isValid: Bool {
-        !server.isEmpty && !token.isEmpty
+        switch mode {
+        case .dsh:
+            return !server.isEmpty && !token.isEmpty
+        case .api:
+            return !apiKey.isEmpty && !apiBase.isEmpty && !model.isEmpty
+        }
     }
 }
 
