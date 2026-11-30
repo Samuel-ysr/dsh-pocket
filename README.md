@@ -1,6 +1,6 @@
-# 口袋 DSH（DshPocket）
+﻿# 口袋 DSH（DshPocket）
 
-一个跑在 iPhone 上的极简聊天客户端，两种用法：
+一个极简聊天客户端，**iOS 和 Android 都有**，两种用法：
 
 - **连你自己电脑上的 DSH**：手机发一句，电脑上的 agent 干活——读文件、跑命令、有记忆，等于遥控本鲸。
 - **直连模型 API**：填个 API key 就能聊，不用电脑开机，支持流式逐字输出（OpenAI 兼容协议，DeepSeek / OpenAI 都行）。
@@ -15,6 +15,8 @@
 ---
 
 ## 一、安装
+
+### iOS（ipa）
 
 ### 1. 拿到 ipa
 

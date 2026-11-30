@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
@@ -18,6 +18,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // 用 debug 签名，产出的 APK 能直接装（不能上架，但自己用够了）
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
