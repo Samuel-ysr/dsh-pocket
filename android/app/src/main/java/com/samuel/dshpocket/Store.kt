@@ -1,4 +1,4 @@
-package com.samuel.dshpocket
+﻿package com.samuel.dshpocket
 
 import android.content.Context
 import org.json.JSONArray
@@ -6,7 +6,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-data class Msg(val id: Long, val role: String, val text: String)
+data class Msg(val id: Long, val role: String, val text: String, val imageBase64: String? = null)
 
 class Conversation(
     val id: String,
@@ -32,6 +32,7 @@ class Conversation(
                     put("id", m.id)
                     put("role", m.role)
                     put("text", m.text)
+                    if (m.imageBase64 != null) put("image", m.imageBase64)
                 })
             }
         })
@@ -43,7 +44,14 @@ class Conversation(
             val list = ArrayList<Msg>(arr.length())
             for (i in 0 until arr.length()) {
                 val m = arr.getJSONObject(i)
-                list.add(Msg(m.optLong("id", i.toLong()), m.optString("role", "user"), m.optString("text", "")))
+                list.add(
+                    Msg(
+                        m.optLong("id", i.toLong()),
+                        m.optString("role", "user"),
+                        m.optString("text", ""),
+                        if (m.has("image")) m.optString("image") else null
+                    )
+                )
             }
             return Conversation(
                 id = o.optString("id", UUID.randomUUID().toString()),

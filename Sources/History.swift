@@ -1,10 +1,11 @@
-import Foundation
+﻿import Foundation
 
 /// 落盘的一条消息
 struct StoredMessage: Codable, Equatable {
     var role: String          // "user" / "assistant"
     var text: String
     var date: Date
+    var image: Data? = nil    // 图片消息（JPEG 字节，Codable 会自动转 base64）
 }
 
 /// 一段对话（本地存档）

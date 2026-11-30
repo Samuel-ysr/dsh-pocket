@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 enum ChatError: LocalizedError {
     case message(String)
@@ -92,7 +92,8 @@ final class ChatClient: ObservableObject {
         messages = conversation.messages.enumerated().map { index, stored in
             ChatMessage(id: index,
                         role: stored.role == "user" ? .user : .assistant,
-                        text: stored.text)
+                        text: stored.text,
+                        image: stored.image)
         }
         nextLocalId = conversation.messages.count
         activeSessionId = nil
@@ -139,9 +140,9 @@ final class ChatClient: ObservableObject {
         }
     }
 
-    func send(_ text: String) async {
+    func send(_ text: String, image: Data? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || image != nil else { return }
         guard state.isReady else {
             lastError = "还没连上，先去设置页检查配置"
             return
@@ -149,9 +150,9 @@ final class ChatClient: ObservableObject {
 
         switch mode {
         case .dsh:
-            await sendViaDSH(trimmed)
+            await sendViaDSH(trimmed, image: image)
         case .api:
-            await sendViaAPI(trimmed)
+            await sendViaAPI(trimmed, image: image)
         }
     }
 
@@ -237,22 +238,32 @@ final class ChatClient: ObservableObject {
         }
     }
 
-    private func sendViaDSH(_ text: String) async {
+    private func sendViaDSH(_ text: String, image: Data? = nil) async {
         guard let sessionId else {
             lastError = "会话还没建好，重连一次试试"
             return
         }
 
-        let provisional = ChatMessage(id: Int.max - messages.count, role: .user, text: text)
+        let provisional = ChatMessage(id: Int.max - messages.count, role: .user, text: text, image: image)
         messages.append(provisional)
         isBusy = true
 
         do {
+            var content: [[String: Any]] = []
+            if !text.isEmpty { content.append(["type": "text", "text": text]) }
+            if let image {
+                content.append([
+                    "type": "image",
+                    "mediaType": "image/jpeg",
+                    "data": image.base64EncodedString(),
+                    "name": "photo.jpg"
+                ])
+            }
             _ = try await rpc("session/prompt", args: [
                 "request": [
                     "sessionId": sessionId,
                     "mode": "queue",
-                    "content": [["type": "text", "text": text]],
+                    "content": content,
                     "requestId": UUID().uuidString
                 ]
             ])
@@ -528,23 +539,33 @@ final class ChatClient: ObservableObject {
             guard picked.count < maxMessages else { break }
             let cost = message.text.count
             if !picked.isEmpty && chars + cost > maxChars { break }
+            var content: Any = message.text
+            if let image = message.image {
+                var parts: [[String: Any]] = []
+                if !message.text.isEmpty { parts.append(["type": "text", "text": message.text]) }
+                parts.append([
+                    "type": "image_url",
+                    "image_url": ["url": "data:image/jpeg;base64,\(image.base64EncodedString())"]
+                ])
+                content = parts
+            }
             picked.insert([
                 "role": message.role == .user ? "user" : "assistant",
-                "content": message.text
+                "content": content
             ], at: 0)
             chars += cost
         }
         return picked
     }
 
-    private func sendViaAPI(_ text: String) async {
+    private func sendViaAPI(_ text: String, image: Data? = nil) async {
         var settings = DshSettings()
         settings.mode = .api
         settings.apiBase = apiBase
         settings.apiKey = apiKey
         settings.model = model
 
-        let userMessage = ChatMessage(id: nextLocalId, role: .user, text: text)
+        let userMessage = ChatMessage(id: nextLocalId, role: .user, text: text, image: image)
         nextLocalId += 1
         messages.append(userMessage)
 

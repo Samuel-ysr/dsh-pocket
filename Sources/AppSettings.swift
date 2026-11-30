@@ -11,6 +11,7 @@ struct ChatMessage: Identifiable, Equatable {
     let id: Int          // DSH 模式用事件 seq；API 模式用本地递增序号
     let role: Role
     var text: String
+    var image: Data? = nil   // 用户随消息发出去的图片（JPEG 字节）
 }
 
 /// 两种后端：遥控电脑上的 DSH，或者直连模型 API（OpenAI 兼容协议）

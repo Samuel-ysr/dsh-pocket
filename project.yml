@@ -7,7 +7,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.3.3"
+    MARKETING_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.9"
 
@@ -33,7 +33,7 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: 口袋 DSH
-        CFBundleShortVersionString: "0.3.3"
+        CFBundleShortVersionString: "0.5.0"
         UILaunchScreen:
           UIColorName: ""
         UISupportedInterfaceOrientations:

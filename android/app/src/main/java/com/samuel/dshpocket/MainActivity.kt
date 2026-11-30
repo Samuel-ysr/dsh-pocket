@@ -1,8 +1,16 @@
 ﻿package com.samuel.dshpocket
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,13 +30,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,7 +91,7 @@ private fun App() {
     LaunchedEffect(msgs.size, busy) {
         val conv = current ?: return@LaunchedEffect
         conv.messages.clear()
-        conv.messages.addAll(msgs.map { Msg(it.id, it.role, it.text) })
+        conv.messages.addAll(msgs.map { Msg(it.id, it.role, it.text, it.imageBase64) })
         conv.dshSessionId = engine.activeSessionId
         if (conv.title == "新对话") {
             conv.messages.firstOrNull { it.role == "user" && it.text.isNotBlank() }?.let {
@@ -132,7 +144,7 @@ private fun App() {
             error = error,
             onBack = { engine.close(); screen = Screen.List; current = null },
             onSettings = { screen = Screen.Settings },
-            onSend = { engine.send(it) },
+            onSend = { text, image -> engine.send(text, image) },
             onDismissError = { engine.error.value = null }
         )
 
@@ -270,10 +282,15 @@ private fun ChatScreen(
     error: String?,
     onBack: () -> Unit,
     onSettings: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, String?) -> Unit,
     onDismissError: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    var pickedImage by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) pickedImage = encodeImage(context, uri)
+    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -320,7 +337,7 @@ private fun ChatScreen(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
                 ) {
-                    Box(
+                    Column(
                         Modifier
                             .widthIn(max = 300.dp)
                             .background(
@@ -328,11 +345,47 @@ private fun ChatScreen(
                                 else Brush.horizontalGradient(listOf(Card, Card)),
                                 RoundedCornerShape(18.dp)
                             )
-                            .padding(horizontal = 14.dp, vertical = 11.dp)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(msg.text, color = if (isUser) Color.White else TextMain, fontSize = 15.sp, lineHeight = 21.sp)
+                        val bitmap = msg.imageBase64?.let { decodeBase64(it) }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "图片",
+                                modifier = Modifier
+                                    .widthIn(max = 240.dp)
+                                    .heightIn(max = 300.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                        if (msg.text.isNotBlank()) {
+                            Text(msg.text, color = if (isUser) Color.White else TextMain, fontSize = 15.sp, lineHeight = 21.sp)
+                        }
                     }
                 }
+            }
+        }
+
+        if (pickedImage != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val thumb = decodeBase64(pickedImage!!)
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb.asImageBitmap(),
+                        contentDescription = "已选图片",
+                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                Text("图片已选好，发送时一起发出去", color = TextDim, fontSize = 12.sp)
+                Spacer(Modifier.weight(1f))
+                Text("取消", color = Accent, fontSize = 12.5.sp, modifier = Modifier.clickable { pickedImage = null })
             }
         }
 
@@ -341,6 +394,13 @@ private fun ChatScreen(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            IconButton(
+                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.size(46.dp)
+            ) {
+                Text("图", color = TextDim, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -360,11 +420,13 @@ private fun ChatScreen(
             IconButton(
                 onClick = {
                     val text = draft
+                    val image = pickedImage
                     draft = ""
-                    onSend(text)
+                    pickedImage = null
+                    onSend(text, image)
                     scope.launch { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
                 },
-                enabled = draft.isNotBlank() && status == "ready",
+                enabled = (draft.isNotBlank() || pickedImage != null) && status == "ready",
                 modifier = Modifier.size(46.dp).background(
                     if (draft.isNotBlank() && status == "ready") Brush.verticalGradient(listOf(Accent, AccentDark))
                     else Brush.verticalGradient(listOf(Card, Card)),
@@ -484,3 +546,25 @@ private fun Field(label: String, value: String, onChange: (String) -> Unit, plac
 
 private fun timeLabel(millis: Long): String =
     SimpleDateFormat("M/d HH:mm", Locale.CHINA).format(Date(millis))
+
+/// 读取相册图片，长边压到 1280、JPEG 75，转 base64
+private fun encodeImage(context: android.content.Context, uri: android.net.Uri): String? {
+    return runCatching {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val maxSide = 1280f
+        val longest = maxOf(bitmap.width, bitmap.height)
+        val scaled = if (longest > maxSide) {
+            val ratio = maxSide / longest
+            Bitmap.createScaledBitmap(bitmap, (bitmap.width * ratio).toInt(), (bitmap.height * ratio).toInt(), true)
+        } else bitmap
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 75, out)
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+}
+
+private fun decodeBase64(base64: String): Bitmap? = runCatching {
+    val bytes = Base64.decode(base64, Base64.DEFAULT)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+}.getOrNull()

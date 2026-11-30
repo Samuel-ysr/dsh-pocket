@@ -1,4 +1,6 @@
 ﻿import SwiftUI
+import PhotosUI
+import UIKit
 
 struct ChatView: View {
     let conversationID: UUID
@@ -10,6 +12,8 @@ struct ChatView: View {
 
     @State private var draft = ""
     @State private var showSettings = false
+    @State private var pickedItem: PhotosPickerItem?
+    @State private var pickedImage: Data?
     @State private var opened = false
     @FocusState private var inputFocused: Bool
 
@@ -166,8 +170,49 @@ struct ChatView: View {
     // MARK: - 输入区
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("说点什么…", text: $draft, axis: .vertical)
+        VStack(alignment: .leading, spacing: 8) {
+            if let pickedImage, let preview = UIImage(data: pickedImage) {
+                HStack(spacing: 8) {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Text("图片已选好，发送时一起发出去")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textDim)
+
+                    Spacer()
+
+                    Button {
+                        self.pickedImage = nil
+                        self.pickedItem = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Theme.textDim)
+                    }
+                }
+            }
+
+            HStack(alignment: .bottom, spacing: 10) {
+                PhotosPicker(selection: $pickedItem, matching: .images, photoLibrary: .shared()) {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Theme.textDim)
+                        .frame(width: 40, height: 42)
+                }
+                .onChange(of: pickedItem) { item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item.loadTransferable(type: Data.self) {
+                            pickedImage = Self.downscale(data)
+                        }
+                    }
+                }
+
+                TextField("说点什么…", text: $draft, axis: .vertical)
                 .lineLimit(1...5)
                 .font(.system(size: 15))
                 .foregroundStyle(Theme.text)
@@ -198,6 +243,7 @@ struct ChatView: View {
                     )
             }
             .disabled(!canSend)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
@@ -206,13 +252,28 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && client.state.isReady
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (hasText || pickedImage != nil) && client.state.isReady
     }
 
     private func send() {
         let text = draft
+        let image = pickedImage
         draft = ""
-        Task { await client.send(text) }
+        pickedImage = nil
+        pickedItem = nil
+        Task { await client.send(text, image: image) }
+    }
+
+    /// 图片太大就直接发会很慢，压到长边 1280、JPEG 0.75
+    private static func downscale(_ data: Data, maxSide: CGFloat = 1280) -> Data? {
+        guard let image = UIImage(data: data) else { return nil }
+        let side = max(image.size.width, image.size.height)
+        let scale = side > maxSide ? maxSide / side : 1
+        let target = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in image.draw(in: CGRect(origin: .zero, size: target)) }
+        return resized.jpegData(compressionQuality: 0.75)
     }
 
     // MARK: - 打开与存档
@@ -231,7 +292,8 @@ struct ChatView: View {
         conversation.messages = client.messages.map { message in
             StoredMessage(role: message.role == .user ? "user" : "assistant",
                           text: message.text,
-                          date: Date())
+                          date: Date(),
+                          image: message.image)
         }
         history.upsert(conversation)
     }
@@ -248,10 +310,22 @@ struct MessageBubble: View {
         HStack {
             if isUser { Spacer(minLength: 48) }
 
-            Text(message.text)
-                .font(.system(size: 15.5))
-                .lineSpacing(3)
-                .foregroundStyle(isUser ? Color.white : Theme.text)
+            VStack(alignment: .leading, spacing: 8) {
+                if let data = message.image, let uiImage = UIImage(data: data) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.system(size: 15.5))
+                        .lineSpacing(3)
+                        .foregroundStyle(isUser ? Color.white : Theme.text)
+                }
+            }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
                 .background(

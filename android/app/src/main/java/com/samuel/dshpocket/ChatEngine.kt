@@ -1,4 +1,4 @@
-package com.samuel.dshpocket
+﻿package com.samuel.dshpocket
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,14 +84,14 @@ class ChatEngine {
 
     // ---------- 发送 ----------
 
-    fun send(text: String) {
+    fun send(text: String, imageBase64: String? = null) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() && imageBase64 == null) return
         if (status.value != "ready") {
             error.value = "还没连上，先去设置检查配置"
             return
         }
-        if (settings.mode == "api") sendViaApi(trimmed) else sendViaDsh(trimmed)
+        if (settings.mode == "api") sendViaApi(trimmed, imageBase64) else sendViaDsh(trimmed, imageBase64)
     }
 
     // ---------- DSH ----------
@@ -155,11 +155,11 @@ class ChatEngine {
         }
     }
 
-    private fun sendViaDsh(text: String) {
+    private fun sendViaDsh(text: String, imageBase64: String? = null) {
         val base = settings.server.trimEnd('/')
         val sid = dshSessionId ?: run { error.value = "会话还没建好，重连一次"; return }
 
-        val userMsg = Msg(nextId++, "user", text)
+        val userMsg = Msg(nextId++, "user", text, imageBase64)
         messages.value = messages.value + userMsg
         busy.value = true
 
@@ -169,9 +169,17 @@ class ChatEngine {
                     put("request", JSONObject().apply {
                         put("sessionId", sid)
                         put("mode", "queue")
-                        put("content", JSONArray().put(JSONObject().apply {
-                            put("type", "text"); put("text", text)
-                        }))
+                        put("content", JSONArray().apply {
+                            if (text.isNotEmpty()) put(JSONObject().apply {
+                                put("type", "text"); put("text", text)
+                            })
+                            if (imageBase64 != null) put(JSONObject().apply {
+                                put("type", "image")
+                                put("mediaType", "image/jpeg")
+                                put("data", imageBase64)
+                                put("name", "photo.jpg")
+                            })
+                        })
                         put("requestId", UUID.randomUUID().toString())
                     })
                 }
@@ -291,17 +299,28 @@ class ChatEngine {
             if (msg.role == "assistant" && msg.text.isEmpty()) continue
             if (picked.size >= maxMessages) break
             if (picked.isNotEmpty() && chars + msg.text.length > maxChars) break
+            val content: Any = if (msg.imageBase64 != null) {
+                JSONArray().apply {
+                    if (msg.text.isNotEmpty()) put(JSONObject().apply {
+                        put("type", "text"); put("text", msg.text)
+                    })
+                    put(JSONObject().apply {
+                        put("type", "image_url")
+                        put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + msg.imageBase64))
+                    })
+                }
+            } else msg.text
             picked.add(0, JSONObject().apply {
                 put("role", if (msg.role == "user") "user" else "assistant")
-                put("content", msg.text)
+                put("content", content)
             })
             chars += msg.text.length
         }
         return JSONArray().apply { picked.forEach { put(it) } }
     }
 
-    private fun sendViaApi(text: String) {
-        val userMsg = Msg(nextId++, "user", text)
+    private fun sendViaApi(text: String, imageBase64: String? = null) {
+        val userMsg = Msg(nextId++, "user", text, imageBase64)
         messages.value = messages.value + userMsg
         val history = payloadHistory()
         val replyId = nextId++
