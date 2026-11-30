@@ -1,4 +1,4 @@
-﻿# 口袋 DSH（DshPocket）
+# 口袋 DSH（DshPocket）
 
 一个跑在 iPhone 上的极简聊天客户端，两种用法：
 
@@ -77,15 +77,31 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 
 #### 模式一：电脑上的 DSH
 
+> ⚠️ **先看清楚这一点，不然填什么都连不上。**
+>
+> DSH 的 HTTP 服务默认只监听 `127.0.0.1`（只接受本机请求）。手机就算和电脑在同一个 WiFi、IP 完全对，也进不来。中间得做一次转发，手机才摸得到那个端口。
+>
+> **Tailscale 方案（推荐，不出公网）**
+>
+> 1. 电脑和手机都装 [Tailscale](https://tailscale.com/)，登同一个账号
+> 2. 电脑上看一眼自己的 Tailscale 地址（形如 `100.x.x.x`）
+> 3. **管理员身份**开 PowerShell，把那个地址的端口转到本机：
+>    ```powershell
+>    netsh interface portproxy add v4tov4 listenaddress=100.x.x.x listenport=53629 connectaddress=127.0.0.1 connectport=53629
+>    ```
+> 4. App 里地址填 `http://100.x.x.x:53629`
+>
+> 想撤掉转发：`netsh interface portproxy delete v4tov4 listenaddress=100.x.x.x listenport=53629`
+>
+> 只在同一 WiFi 里用、能接受风险的话，也可以把上面命令里的 `listenaddress` 换成局域网 IP（如 `192.168.1.20`）。**别做公网端口映射。**
+
 | 字段 | 填什么 |
 | --- | --- |
-| 服务器地址 | DSH 的地址，形如 `http://192.168.1.20:53629`；也可以直接粘整条带 token 的链接 |
+| 服务器地址 | 转发后的地址，形如 `http://100.x.x.x:53629`；也可以直接粘整条带 token 的链接 |
 | 令牌 | 链接里 `?token=` 后面那串；粘整条链接时可以留空，会自动拆出来 |
 | 工作目录 | 新会话默认在哪个目录干活，例如 `D:\dsh\workspace` |
 
 填完点 **测试连接**，通了会显示「电脑上共有 N 个会话」，再点 **保存并连接**。
-
-> **手机和电脑不在同一网络？** 用 [Tailscale](https://tailscale.com/) 组网，地址填它的 `100.x.x.x`，端口不变。**不要把 DSH 直接暴露到公网。**
 
 > DSH 每次重启令牌都会变，连不上时重新复制一次链接。
 
