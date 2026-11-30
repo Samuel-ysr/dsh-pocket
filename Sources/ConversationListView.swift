@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct ConversationListView: View {
     @EnvironmentObject private var store: SettingsStore
@@ -34,40 +34,86 @@ struct ConversationListView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("对话")
-                .font(.system(size: 26, weight: .bold))
-                .foregroundStyle(Theme.text)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text("对话")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Theme.text)
 
-            Spacer()
+                Spacer()
 
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.textDim)
-                    .frame(width: 36, height: 36)
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Theme.textDim)
+                        .frame(width: 36, height: 36)
+                }
+
+                Button {
+                    let conversation = history.create(mode: store.settings.mode)
+                    path.append(conversation.id)
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            Circle().fill(LinearGradient(colors: [Theme.accent, Theme.accentSoft],
+                                                         startPoint: .top, endPoint: .bottom))
+                        )
+                }
             }
 
-            Button {
-                let conversation = history.create(mode: store.settings.mode)
-                path.append(conversation.id)
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        Circle().fill(LinearGradient(colors: [Theme.accent, Theme.accentSoft],
-                                                     startPoint: .top, endPoint: .bottom))
-                    )
-            }
+            modeSwitch
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
         .padding(.bottom, 12)
         .background(Theme.background)
+    }
+
+    /// 新建对话用哪个后端，一键切
+    private var modeSwitch: some View {
+        HStack(spacing: 8) {
+            ForEach(BackendMode.allCases) { item in
+                Button {
+                    switchMode(to: item)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: item == .dsh ? "desktopcomputer" : "cloud")
+                            .font(.system(size: 10.5))
+                        Text(item.label)
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(store.settings.mode == item ? Color.white : Theme.textDim)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(
+                        Capsule().fill(store.settings.mode == item
+                                       ? AnyShapeStyle(LinearGradient(colors: [Theme.accent, Theme.accentSoft],
+                                                                      startPoint: .top, endPoint: .bottom))
+                                       : AnyShapeStyle(Theme.card))
+                    )
+                    .overlay(
+                        Capsule().stroke(Theme.stroke, lineWidth: store.settings.mode == item ? 0 : 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+        }
+    }
+
+    private func switchMode(to mode: BackendMode) {
+        guard store.settings.mode != mode else { return }
+        store.settings.mode = mode
+        // 这个模式还没配好，直接拉到设置页
+        if !store.settings.isValid {
+            showSettings = true
+        }
     }
 
     private var conversationList: some View {

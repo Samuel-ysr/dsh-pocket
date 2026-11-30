@@ -17,6 +17,11 @@ struct ChatView: View {
         history.conversation(id: conversationID)?.title ?? "对话"
     }
 
+    /// 这条对话自己的后端模式（不跟随设置页的默认值，切了也不会串）
+    private var conversationMode: BackendMode {
+        history.conversation(id: conversationID)?.mode ?? store.settings.mode
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -61,10 +66,16 @@ struct ChatView: View {
 
             StatusDot(state: client.state)
 
-            Text(title)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+
+                Text(conversationMode.label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color.white.opacity(0.3))
+            }
 
             Spacer()
 
@@ -143,7 +154,7 @@ struct ChatView: View {
             Text("问点什么吧")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(Theme.textDim)
-            Text(store.settings.mode == .dsh
+            Text(conversationMode == .dsh
                  ? "消息会发到你自己电脑上的 DSH"
                  : "直连模型接口，不经过电脑")
                 .font(.system(size: 13))
@@ -216,7 +227,6 @@ struct ChatView: View {
             ?? Conversation(mode: store.settings.mode)
         conversation.id = conversationID
 
-        conversation.mode = store.settings.mode
         conversation.dshSessionId = client.activeSessionId
         conversation.messages = client.messages.map { message in
             StoredMessage(role: message.role == .user ? "user" : "assistant",
