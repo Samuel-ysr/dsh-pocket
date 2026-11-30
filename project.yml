@@ -1,0 +1,49 @@
+name: DshPocket
+options:
+  bundleIdPrefix: com.samuel
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+
+schemes:
+  DshPocket:
+    build:
+      targets:
+        DshPocket: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+targets:
+  DshPocket:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - Info.plist
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: 口袋 DSH
+        CFBundleShortVersionString: "0.1.0"
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: 用于连接你局域网内的 DSH 服务
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.samuel.dshpocket
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic

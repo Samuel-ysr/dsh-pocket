@@ -1,0 +1,399 @@
+import Foundation
+
+enum DshError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text
+        }
+    }
+}
+
+/// 拦截重定向：换取 Cookie 的那次请求不能跟随 302，否则拿不到 Set-Cookie。
+final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// DSH 私有协议客户端：令牌换 Cookie → 建会话 → 发消息 → 订阅事件流
+@MainActor
+final class DshClient: ObservableObject {
+    enum ConnectionState: Equatable {
+        case idle
+        case connecting
+        case ready
+        case failed(String)
+
+        var label: String {
+            switch self {
+            case .idle: return "未连接"
+            case .connecting: return "连接中…"
+            case .ready: return "已连接"
+            case .failed(let reason): return reason
+            }
+        }
+
+        var isReady: Bool {
+            if case .ready = self { return true }
+            return false
+        }
+    }
+
+    @Published private(set) var messages: [ChatMessage] = []
+    @Published private(set) var state: ConnectionState = .idle
+    @Published private(set) var isBusy = false
+
+    private var server: URL?
+    private var token: String = ""
+    private var cookie: String = ""
+    private var cwd: String = ""
+    private var sessionId: String?
+    private var socket: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var followStreamId: String?
+
+    private let http: URLSession
+
+    init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        http = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    }
+
+    // MARK: - 对外接口
+
+    func connect(settings: DshSettings) async {
+        guard let parsed = DshSettings.parse(settings.server, token: settings.token) else {
+            state = .failed("请先在设置里填写服务器地址和令牌")
+            return
+        }
+        guard let url = URL(string: parsed.server) else {
+            state = .failed("服务器地址格式不对")
+            return
+        }
+
+        await disconnect()
+        server = url
+        token = parsed.token
+        cwd = settings.cwd
+        messages = []
+        state = .connecting
+
+        do {
+            cookie = try await exchangeToken(for: url, token: parsed.token)
+            sessionId = try await createSession()
+            state = .ready
+            try await openEventStream()
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// 仅校验地址 + 令牌是否可用（设置页的“测试连接”按钮）
+    func testConnection(settings: DshSettings) async -> Result<String, Error> {
+        guard let parsed = DshSettings.parse(settings.server, token: settings.token),
+              let url = URL(string: parsed.server) else {
+            return .failure(DshError.message("地址或令牌为空"))
+        }
+        do {
+            let testCookie = try await exchangeToken(for: url, token: parsed.token)
+            let saved = cookie
+            cookie = testCookie
+            defer { cookie = saved }
+            let value = try await rpc("session/list", args: ["_request": [:]])
+            let items = value["items"] as? [[String: Any]] ?? []
+            return .success("连接成功，共有 \(items.count) 个会话")
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func send(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let sessionId, state.isReady else {
+            state = .failed("还没连上，先去设置页填地址和令牌")
+            return
+        }
+
+        // 先乐观显示自己的消息，等事件流回来时会按 seq 去重合并
+        let provisional = ChatMessage(id: Int.max - messages.count, role: .user, text: trimmed)
+        messages.append(provisional)
+        isBusy = true
+
+        do {
+            _ = try await rpc("session/prompt", args: [
+                "request": [
+                    "sessionId": sessionId,
+                    "mode": "queue",
+                    "content": [["type": "text", "text": trimmed]],
+                    "requestId": UUID().uuidString
+                ]
+            ])
+        } catch {
+            isBusy = false
+            messages.removeAll { $0.id == provisional.id }
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    func startNewChat() async {
+        guard state.isReady else { return }
+        socket?.cancel(with: .goingAway, reason: nil)
+        receiveTask?.cancel()
+        messages = []
+        isBusy = false
+        do {
+            sessionId = try await createSession()
+            try await openEventStream()
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    func disconnect() async {
+        receiveTask?.cancel()
+        receiveTask = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        followStreamId = nil
+        sessionId = nil
+        isBusy = false
+        if case .ready = state { state = .idle }
+    }
+
+    // MARK: - 鉴权
+
+    private func exchangeToken(for base: URL, token: String) async throws -> String {
+        if token.hasPrefix("dsh-auth-") { return token }
+
+        guard var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw DshError.message("服务器地址解析失败")
+        }
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url else { throw DshError.message("令牌无效") }
+
+        let (_, response) = try await http.data(for: URLRequest(url: url))
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw DshError.message("服务器没有响应")
+        }
+        if let fields = httpResponse.allHeaderFields as? [String: String],
+           let raw = fields["Set-Cookie"] {
+            let value = raw.split(separator: ";").first.map(String.init) ?? raw
+            return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if httpResponse.statusCode == 401 {
+            throw DshError.message("令牌被拒绝（DSH 重启后旧令牌会失效，请重新复制带 token 的链接）")
+        }
+        throw DshError.message("没有拿到会话凭据（HTTP \(httpResponse.statusCode)）")
+    }
+
+    // MARK: - RPC
+
+    private func rpc(_ endpoint: String, args: [String: Any]) async throws -> [String: Any] {
+        guard let server else { throw DshError.message("没有设置服务器") }
+        guard var url = URL(string: server.absoluteString + "/api/" + endpoint) else {
+            throw DshError.message("接口地址拼装失败")
+        }
+        url = URL(string: url.absoluteString.replacingOccurrences(of: "//api/", with: "/api/")) ?? url
+
+        let body: [String: Any] = [
+            "type": "client-request",
+            "rpcId": UUID().uuidString,
+            "method": endpoint,
+            "payload": ["args": args]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await http.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let hint = String(data: data, encoding: .utf8)?.prefix(120) ?? ""
+            throw DshError.message("HTTP \(status)：\(hint)")
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = json["result"] as? [String: Any] else {
+            throw DshError.message("返回格式不对")
+        }
+        if let ok = result["ok"] as? Bool, ok == false {
+            let error = result["error"] as? [String: Any]
+            throw DshError.message(error?["message"] as? String ?? "服务端拒绝了请求")
+        }
+        return result["value"] as? [String: Any] ?? [:]
+    }
+
+    private func createSession() async throws -> String {
+        let value = try await rpc("session/create", args: [
+            "request": ["cwd": cwd]
+        ])
+        guard let id = value["sessionId"] as? String else {
+            throw DshError.message("新建会话失败")
+        }
+        return id
+    }
+
+    // MARK: - 事件流
+
+    private func openEventStream() async throws {
+        guard let server, let sessionId else { throw DshError.message("会话未就绪") }
+
+        var comps = URLComponents(url: server, resolvingAgainstBaseURL: false)
+        comps?.scheme = server.scheme == "https" ? "wss" : "ws"
+        comps?.path = "/api/remote.mux"
+        comps?.query = nil
+        guard let wsURL = comps?.url else { throw DshError.message("事件流地址无效") }
+
+        var request = URLRequest(url: wsURL)
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+
+        let task = http.webSocketTask(with: request)
+        socket = task
+        task.resume()
+
+        let streamId = UUID().uuidString
+        followStreamId = streamId
+        let open: [String: Any] = [
+            "type": "open",
+            "streamId": streamId,
+            "endpoint": "session/follow",
+            "payload": ["args": ["request": [
+                "address": ["kind": "session", "sessionId": sessionId],
+                "maxMessages": 100
+            ]]]
+        ]
+        let text = try jsonString(open)
+        try await task.send(.string(text))
+
+        receiveTask = Task { [weak self] in
+            await self?.receiveLoop()
+        }
+    }
+
+    private func receiveLoop() async {
+        while !Task.isCancelled {
+            guard let socket else { return }
+            do {
+                let frame = try await socket.receive()
+                switch frame {
+                case .string(let text):
+                    handleFrame(text)
+                case .data(let data):
+                    if let text = String(data: data, encoding: .utf8) { handleFrame(text) }
+                @unknown default:
+                    break
+                }
+            } catch {
+                if Task.isCancelled { return }
+                if state.isReady {
+                    state = .failed("连接断开：\(error.localizedDescription)")
+                }
+                return
+            }
+        }
+    }
+
+    private func handleFrame(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let streamId = json["streamId"] as? String,
+              streamId == followStreamId,
+              let type = json["type"] as? String else { return }
+
+        switch type {
+        case "item":
+            guard let value = json["value"] as? [String: Any],
+                  let valueType = value["type"] as? String else { return }
+            if valueType == "snapshot" {
+                let records = value["records"] as? [[String: Any]] ?? []
+                for record in records {
+                    if let event = record["event"] as? [String: Any] {
+                        ingest(event)
+                    }
+                }
+            } else if valueType == "event", let event = value["event"] as? [String: Any] {
+                ingest(event)
+            }
+        case "end":
+            if state.isReady { state = .failed("事件流已结束，请重新连接") }
+        case "error":
+            let error = json["error"] as? [String: Any]
+            state = .failed(error?["message"] as? String ?? "事件流出错")
+        default:
+            break
+        }
+    }
+
+    // MARK: - 事件解析
+
+    private func ingest(_ event: [String: Any]) {
+        guard let type = event["type"] as? String,
+              let seq = event["seq"] as? Int,
+              let data = event["data"] as? [String: Any] else { return }
+
+        switch type {
+        case "user/message":
+            let blocks = data["content"] as? [[String: Any]] ?? []
+            let text = textOf(blocks)
+            guard !text.isEmpty, !text.hasPrefix("<") else { return }
+            upsert(ChatMessage(id: seq, role: .user, text: text))
+
+        case "assistant/message":
+            let message = data["message"] as? [String: Any]
+            let blocks = message?["content"] as? [[String: Any]] ?? []
+            let text = textOf(blocks)
+            guard !text.isEmpty else { return }
+            upsert(ChatMessage(id: seq, role: .assistant, text: text))
+
+        case "turn/start":
+            isBusy = true
+
+        case "turn/end":
+            isBusy = false
+            // 事件流回来的真实消息替换掉乐观插入的那条
+            messages.removeAll { $0.id > Int.max - 1000 }
+
+        default:
+            break
+        }
+    }
+
+    private func textOf(_ blocks: [[String: Any]]) -> String {
+        blocks.compactMap { block -> String? in
+            guard (block["type"] as? String) == "text" else { return nil }
+            return block["text"] as? String
+        }
+        .joined()
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func upsert(_ message: ChatMessage) {
+        if let index = messages.firstIndex(where: { $0.id == message.id }) {
+            messages[index] = message
+        } else {
+            messages.append(message)
+            messages.sort { $0.id < $1.id }
+        }
+    }
+
+    private func jsonString(_ object: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw DshError.message("编码失败")
+        }
+        return text
+    }
+}
