@@ -95,7 +95,7 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 | --- | --- | --- |
 | API 地址 | `https://api.deepseek.com` | `https://api.openai.com/v1` |
 | API Key | `sk-...` | `sk-...` |
-| 模型 | `deepseek-chat` / `deepseek-reasoner` | `gpt-4o-mini` 等 |
+| 模型 | `deepseek-flash`（V4.1 Flash）/ `deepseek-reasoner` | `gpt-4o-mini` 等 |
 
 「测试连接」会真的发一句 ping，能回就是通了。
 

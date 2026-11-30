@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 enum ChatError: LocalizedError {
     case message(String)
@@ -70,7 +70,7 @@ final class ChatClient: ObservableObject {
     // API 模式
     private var apiBase: String = ""
     private var apiKey: String = ""
-    private var model: String = "deepseek-chat"
+    private var model: String = "deepseek-flash"
     private var nextLocalId = 0
 
     private let http: URLSession

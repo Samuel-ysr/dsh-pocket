@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 /// 一条聊天消息（只保留渲染需要的部分）
 struct ChatMessage: Identifiable, Equatable {
@@ -49,7 +49,7 @@ struct DshSettings: Codable, Equatable {
     // API 模式（OpenAI 兼容）
     var apiBase: String = "https://api.deepseek.com"
     var apiKey: String = ""
-    var model: String = "deepseek-chat"
+    var model: String = "deepseek-flash"
 
     static let storageKey = "dsh.settings.v2"
 

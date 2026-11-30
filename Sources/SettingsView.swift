@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var store: SettingsStore
@@ -54,9 +54,9 @@ struct SettingsView: View {
                                   secure: true)
 
                             field(title: "模型",
-                                  hint: "例如 deepseek-chat、deepseek-reasoner、gpt-4o-mini",
+                                  hint: "例如 deepseek-flash、deepseek-reasoner、gpt-4o-mini",
                                   text: $model,
-                                  placeholder: "deepseek-chat")
+                                  placeholder: "deepseek-flash")
                         }
 
                         if let testResult {
