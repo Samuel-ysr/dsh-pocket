@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 
 enum ChatError: LocalizedError {
     case message(String)
@@ -519,6 +519,24 @@ final class ChatClient: ObservableObject {
         return data
     }
 
+    /// 把历史裁到「最近 N 条 + 总字数预算」以内，避免长对话把 token 烧光
+    private func payloadHistory(maxMessages: Int = 16, maxChars: Int = 12_000) -> [[String: Any]] {
+        var picked: [[String: Any]] = []
+        var chars = 0
+        for message in messages.reversed() {
+            if message.role == .assistant && message.text.isEmpty { continue }
+            guard picked.count < maxMessages else { break }
+            let cost = message.text.count
+            if !picked.isEmpty && chars + cost > maxChars { break }
+            picked.insert([
+                "role": message.role == .user ? "user" : "assistant",
+                "content": message.text
+            ], at: 0)
+            chars += cost
+        }
+        return picked
+    }
+
     private func sendViaAPI(_ text: String) async {
         var settings = DshSettings()
         settings.mode = .api
@@ -529,29 +547,87 @@ final class ChatClient: ObservableObject {
         let userMessage = ChatMessage(id: nextLocalId, role: .user, text: text)
         nextLocalId += 1
         messages.append(userMessage)
+
+        let history = payloadHistory()
         isBusy = true
         defer { isBusy = false }
 
-        let history: [[String: Any]] = messages.map { message in
-            [
-                "role": message.role == .user ? "user" : "assistant",
-                "content": message.text
-            ]
-        }
+        // 占位的 assistant 气泡，流式内容一边到一边填
+        let replyId = nextLocalId
+        nextLocalId += 1
+        messages.append(ChatMessage(id: replyId, role: .assistant, text: ""))
 
         do {
-            let data = try await apiRequest(settings: settings, messages: history)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
-                  let message = choices.first?["message"] as? [String: Any],
-                  let content = message["content"] as? String else {
-                throw ChatError.message("模型返回的内容看不懂")
+            try await streamCompletion(settings: settings, history: history, replyId: replyId)
+            if let index = messages.firstIndex(where: { $0.id == replyId }),
+               messages[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages.remove(at: index)
+                throw ChatError.message("模型没有返回内容")
             }
-            let reply = ChatMessage(id: nextLocalId, role: .assistant, text: content.trimmingCharacters(in: .whitespacesAndNewlines))
-            nextLocalId += 1
-            messages.append(reply)
         } catch {
+            if let index = messages.firstIndex(where: { $0.id == replyId }),
+               messages[index].text.isEmpty {
+                messages.remove(at: index)
+            }
             lastError = error.localizedDescription
+        }
+    }
+
+    /// SSE 流式请求：逐行读 `data: {...}`，把 delta 追加到指定的气泡
+    private func streamCompletion(settings: DshSettings,
+                                  history: [[String: Any]],
+                                  replyId: Int) async throws {
+        guard let url = completionURL(settings.apiBase) else {
+            throw ChatError.message("API 地址格式不对")
+        }
+        let body: [String: Any] = [
+            "model": settings.model,
+            "stream": true,
+            "messages": history
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await http.bytes(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            var collected = Data()
+            for try await byte in bytes {
+                collected.append(byte)
+                if collected.count > 4096 { break }
+            }
+            if let json = try? JSONSerialization.jsonObject(with: collected) as? [String: Any],
+               let error = json["error"] as? [String: Any],
+               let message = error["message"] as? String {
+                throw ChatError.message("HTTP \(status)：\(message)")
+            }
+            let hint = String(data: collected, encoding: .utf8)?.prefix(120) ?? ""
+            throw ChatError.message("HTTP \(status)：\(hint)")
+        }
+
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let data = payload.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+            if let error = json["error"] as? [String: Any],
+               let message = error["message"] as? String {
+                throw ChatError.message(message)
+            }
+            guard let choices = json["choices"] as? [[String: Any]],
+                  let delta = choices.first?["delta"] as? [String: Any],
+                  let piece = delta["content"] as? String,
+                  !piece.isEmpty else { continue }
+
+            if let index = messages.firstIndex(where: { $0.id == replyId }) {
+                messages[index].text += piece
+            }
         }
     }
 

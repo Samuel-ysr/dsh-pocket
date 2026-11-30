@@ -1,58 +1,266 @@
 # 口袋 DSH（DshPocket）
 
-一个跑在 iPhone 上的极简客户端：可以用来遥控你自己电脑上的 DSH，也可以直接填模型 API key 聊天（不依赖电脑）。
+一个跑在 iPhone 上的极简聊天客户端，两种用法：
 
-界面就三屏：**对话列表**、**聊天**、**设置**。没有账号、没有云端。对话会存到手机本地（`Application Support/conversations.json`），可以随时点回去接着聊。
+- **连你自己电脑上的 DSH**：手机发一句，电脑上的 agent 干活——读文件、跑命令、有记忆，等于遥控本鲸。
+- **直连模型 API**：填个 API key 就能聊，不用电脑开机，支持流式逐字输出（OpenAI 兼容协议，DeepSeek / OpenAI 都行）。
 
-## 两种模式
+界面只有三屏：**对话列表**、**聊天**、**设置**。没有账号、没有云端，数据都在本机。
 
-| 模式 | 填什么 | 能干什么 |
-| --- | --- | --- |
-| **电脑上的 DSH** | DSH 地址 + 令牌 | 等于遥控本机上的 agent：读文件、跑命令、有记忆 |
-| **直连模型 API** | API 地址 + key + 模型名 | 纯对话，不需要电脑开机；OpenAI 兼容协议（DeepSeek / OpenAI 都能用） |
+| 模式 | 填什么 | 能干什么 | 依赖 |
+| --- | --- | --- | --- |
+| 电脑上的 DSH | DSH 地址 + 令牌 | 遥控电脑：读写文件、执行命令、带长期记忆 | 电脑开机并运行 DSH |
+| 直连模型 API | API 地址 + key + 模型名 | 纯聊天，流式输出，本地存档历史 | 只要网络 |
 
-设置页顶部切换，两套配置各自记住。
+---
 
-## 它是怎么连上的
+## 一、安装
 
-DSH 的 Web 界面有一套私有 HTTP/WS 协议，这个 App 直接讲这套协议：
+### 1. 拿到 ipa
 
-1. **换 Cookie**：`GET /?token=<token>` → 服务端回 `Set-Cookie`（DSH 的启动令牌只能用一次、且放在查询串里）
-2. **建会话**：`POST /api/session/create`，拿到 `sessionId`
-3. **发消息**：`POST /api/session/prompt`（`mode: queue` + 文本内容块 + `requestId`）
-4. **收回复**：`WS /api/remote.mux`，发 `open` 帧订阅 `session/follow`，接 `snapshot` 和 `event` 帧
-5. **渲染**：`user/message` 与 `assistant/message` 里取 `text` 内容块
+三种办法，选一个：
 
-协议细节可以在 `tools/` 里那几个探测脚本看到，它们就是照着上面五步写的 Node 版本。
+**A. 直接用 GitHub Actions 编好的（推荐，不用 Mac）**
 
-## 自己编译
+1. 打开仓库的 [Actions 页面](../../actions/workflows/build-ipa.yml)
+2. 点最近一次绿色的 `build-ipa`
+3. 页面底部 **Artifacts** 下载 `DshPocket-unsigned-ipa`，解压得到 `DshPocket-unsigned.ipa`
 
-需要 macOS + Xcode，或者直接用 GitHub Actions（仓库自带 workflow）：
+**B. 自己用 Mac 编**
 
 ```bash
 brew install xcodegen
+git clone https://github.com/Samuel-ysr/dsh-pocket.git
+cd dsh-pocket
 xcodegen generate
-open DshPocket.xcodeproj
+open DshPocket.xcodeproj   # 选真机，填自己的开发者账号，Run
 ```
 
-CI 里跑的是无签名构建，产出一个 `DshPocket-unsigned.ipa`，在 Actions 页面的 Artifacts 里下载，然后用 Sideloadly 之类自签安装（免费 Apple ID 签的有效期 7 天）。
+**C. 从 Release 页下载**（如果维护者打过包）
 
-## 用法
+### 2. 签名并装到手机
 
-1. 电脑上启动 DSH，记下它给的地址，形如 `http://127.0.0.1:53629/?token=xxxx`
-2. 手机上打开 App → 设置 → 把**整条链接**粘进「服务器地址」，令牌留空也会自动拆出来
-3. 点「测试连接」，通了就「保存并连接」
-4. 回聊天页，直接发消息
+ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 
-手机和电脑不在同一网络时，建议用 Tailscale 组网，用 `100.x` 的内网地址连——**不要把 DSH 直接暴露到公网**。
+#### 用 Sideloadly（Windows / macOS 都能用）
 
-## 限制（第一版）
+1. 电脑装 **iTunes**（或微软商店的「Apple Devices」），它会带上手机驱动
+2. 下载 [Sideloadly](https://sideloadly.io/)
+3. iPhone 用数据线连电脑，手机上点「信任此电脑」
+4. Sideloadly 里拖入 `DshPocket-unsigned.ipa`，`Apple ID` 填自己的，点 **Start**
+5. 手机：设置 → 通用 → VPN与设备管理 → 找到你的 Apple ID → **信任**
+6. 回桌面打开 App
 
-- 令牌存在 `UserDefaults`，还没搬进 Keychain
-- 只渲染文本，图片、工具调用、审批这类还没做
-- DSH 重启后启动令牌会变，要在 App 里重新粘一次链接（换 Cookie 里的长期签名密钥是后续计划）
-- 没有多会话列表，只有「当前这轮对话」
+#### 用爱思助手（国内更省事）
 
-## 免责声明
+1. 手机连电脑，打开爱思助手
+2. 工具箱 → **IPA 签名** → 添加 ipa → 填 Apple ID → 签名
+3. 签完直接「安装到设备」
 
-这是个人学习项目，DSH 的私有协议随时可能变，升级后可能对不上。
+#### 用付费开发者账号
+
+99 美元/年，签一次管一年，还能给别人装（需登记设备 UDID）。适合长期用。
+
+### 3. 免费签名要知道的事
+
+- **7 天过期**：到期 App 点不开，重新签一次就行（流程同上，五分钟）
+- 同时最多装 3 个自签 App
+- 「不受信任的开发者」提示是正常的，信任一次就好
+
+---
+
+## 二、使用
+
+### 首次配置
+
+打开 App 是引导页 →「开始配置」→ 设置页顶部选模式。
+
+#### 模式一：电脑上的 DSH
+
+| 字段 | 填什么 |
+| --- | --- |
+| 服务器地址 | DSH 的地址，形如 `http://192.168.1.20:53629`；也可以直接粘整条带 token 的链接 |
+| 令牌 | 链接里 `?token=` 后面那串；粘整条链接时可以留空，会自动拆出来 |
+| 工作目录 | 新会话默认在哪个目录干活，例如 `D:\dsh\workspace` |
+
+填完点 **测试连接**，通了会显示「电脑上共有 N 个会话」，再点 **保存并连接**。
+
+> **手机和电脑不在同一网络？** 用 [Tailscale](https://tailscale.com/) 组网，地址填它的 `100.x.x.x`，端口不变。**不要把 DSH 直接暴露到公网。**
+
+> DSH 每次重启令牌都会变，连不上时重新复制一次链接。
+
+#### 模式二：直连模型 API
+
+| 字段 | DeepSeek | OpenAI |
+| --- | --- | --- |
+| API 地址 | `https://api.deepseek.com` | `https://api.openai.com/v1` |
+| API Key | `sk-...` | `sk-...` |
+| 模型 | `deepseek-chat` / `deepseek-reasoner` | `gpt-4o-mini` 等 |
+
+「测试连接」会真的发一句 ping，能回就是通了。
+
+### 日常使用
+
+- 列表页右上角 **笔形按钮** 新建对话
+- 点任意一条进去继续聊，**左滑删除**
+- 标题自动取第一条消息的前 24 个字
+- 对话存在手机本地（`Application Support/conversations.json`），杀进程、重启手机都还在
+
+### 常见问题
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| `HTTP 401` / 令牌被拒绝 | DSH 重启过，令牌失效，重新复制链接 |
+| 连接超时 | 手机电脑不在同一网络，或端口没通；先在同一 WiFi 下试 |
+| `HTTP 402` / 余额不足 | API 账户没钱 |
+| `HTTP 401`（API 模式） | key 填错或被作废 |
+| 一直「连接中…」 | 检查地址有没有写 `http://`，端口对不对 |
+| 装完点图标闪退 | 签名过期，重新签 |
+
+---
+
+## 三、实现原理
+
+### 3.1 DSH 模式：讲 DSH 的私有 HTTP/WS 协议
+
+DSH 的 Web 界面没走公开 API，是一套私有协议。App 直接照这套讲，五步：
+
+**① 令牌换会话 Cookie**
+
+DSH 的启动令牌只能放在查询串里，且一次性：
+
+```
+GET /?token=<launch-token>     →  302 + Set-Cookie: dsh-auth-xxxx=v1.<payload>.<hmac>
+```
+
+App 用 `URLSessionTaskDelegate` 拦掉重定向（`willPerformHTTPRedirection` 返回 nil），否则拿不到那个 302 上的 `Set-Cookie`。之后所有请求带 `Cookie:` 头。
+
+**② 建会话**
+
+```http
+POST /api/session/create
+Content-Type: application/json
+
+{"type":"client-request","rpcId":"<uuid>","method":"session/create",
+ "payload":{"args":{"request":{"cwd":"D:\\dsh\\workspace"}}}}
+```
+
+返回 `{"result":{"ok":true,"value":{"sessionId":"session-..."}}}`。
+
+注意 RPC 信封的形状：`method` 用斜杠形式（`session/create`），参数一律包在 `payload.args.request` 里；列表类接口用的是 `payload.args._request`。
+
+**③ 发消息**
+
+```http
+POST /api/session/prompt
+
+{"type":"client-request","rpcId":"<uuid>","method":"session/prompt",
+ "payload":{"args":{"request":{
+   "sessionId":"session-...",
+   "mode":"queue",
+   "content":[{"type":"text","text":"你好"}],
+   "requestId":"<uuid>"
+ }}}}
+```
+
+`requestId` 是必填的，用来和事件流里的回显对账。
+
+**④ 订阅事件流**
+
+DSH 不用轮询，用一条 WebSocket 推事件：
+
+```
+WS /api/remote.mux      （带 Cookie 头）
+```
+
+连上后先发一帧「打开某个流」：
+
+```json
+{"type":"open","streamId":"<uuid>","endpoint":"session/follow",
+ "payload":{"args":{"request":{"address":{"kind":"session","sessionId":"session-..."},
+                                "maxMessages":100}}}}
+```
+
+然后收到的帧：
+
+| 帧 | 内容 |
+| --- | --- |
+| `{"type":"item","value":{"type":"snapshot"}}` | 开场快照，`value.records[].event` 是历史事件 |
+| `{"type":"item","value":{"type":"event"}}` | 实时事件，`value.event` |
+| `{"type":"end"}` / `{"type":"error"}` | 流失效，需要重连 |
+
+**⑤ 渲染**
+
+只挑两种事件：
+
+- `user/message` → `data.content[]` 里的 `text` 块
+- `assistant/message` → `data.message.content[]` 里的 `text` 块
+- `turn/start` / `turn/end` → 控制「正在输入」状态
+
+事件都带 `seq`，App 拿它当消息 id，快照和实时事件天然去重。
+
+> 想自己验证这套协议，仓库里的 `tools/probe*.mjs` 就是 Node 版实现：`node tools/probe.mjs` 列会话，`node tools/probe-ws.mjs <sessionId> "你好"` 能完整跑一轮对话。
+
+### 3.2 API 模式：SSE 流式 + 对话截断
+
+请求走 OpenAI 兼容的 `/chat/completions`，`stream: true`，逐行读 SSE：
+
+```
+data: {"choices":[{"delta":{"content":"你"}}]}
+data: {"choices":[{"delta":{"content":"好"}}]}
+data: [DONE]
+```
+
+App 先插一个空的 assistant 气泡，每收到一个 delta 就往尾巴上追加，于是文字是「长出来」的，不是整段蹦出来。
+
+**历史截断**：长对话直接全塞进去会很贵，所以只带**最近 16 条**、且总字数不超过 **12000**，从最新往旧累加，超了就停。DSH 模式不需要这一步——上下文在电脑那边管。
+
+### 3.3 本地存档
+
+对话存成一个 JSON：
+
+```json
+[{
+  "id": "UUID",
+  "title": "第一条消息的前 24 字",
+  "mode": "api",
+  "dshSessionId": "session-...",
+  "messages": [{"role": "user", "text": "...", "date": "..."}],
+  "updatedAt": "..."
+}]
+```
+
+写盘是原子的（`Data.write(options: .atomic)`）。流式输出时**不会每个字都写盘**——只在消息条数变化、回合结束、退出页面时存，避免疯狂 IO。
+
+DSH 模式会把 `sessionId` 一起存下来，下次进同一条对话是**重新订阅同一个会话**，电脑上的上下文接着用，而不是另起一个。
+
+### 3.4 代码结构
+
+```
+Sources/
+  DshPocketApp.swift       入口 + 引导页
+  ConversationListView.swift  对话列表（新建 / 打开 / 左滑删除）
+  ChatView.swift           聊天页（气泡、输入、错误横幅、存档时机）
+  SettingsView.swift       设置页（两种模式切换、测试连接）
+  ChatClient.swift         网络层：DSH 协议 + API SSE（约 600 行，核心）
+  History.swift            对话模型与本地持久化
+  AppSettings.swift        配置模型（UserDefaults）
+  Theme.swift              配色与按钮样式
+project.yml                XcodeGen 工程描述
+.github/workflows/build-ipa.yml   CI：macOS 上编译并打 unsigned ipa
+tools/probe*.mjs           DSH 协议探测脚本（Node）
+```
+
+---
+
+## 四、已知限制
+
+- 令牌和 API key 存在 `UserDefaults`，还没搬进 Keychain
+- DSH 模式暂未做逐字流式（事件流其实有 `assistant/chunk`，可以后续接）
+- 只渲染文本：图片、工具调用、审批请求都还没做
+- 没有多设备同步，对话只在这台手机上
+- DSH 的私有协议随版本可能变，升级后可能要跟着改
+
+## 五、免责声明
+
+个人学习项目，与 DeepSeek 官方无关。DSH 的私有协议没有文档承诺，随时可能变。

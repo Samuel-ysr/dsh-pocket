@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 struct ChatView: View {
     let conversationID: UUID
@@ -32,8 +32,12 @@ struct ChatView: View {
             opened = true
             await openConversation()
         }
-        .onChange(of: client.messages) { _ in persist() }
+        .onChange(of: client.messages.count) { _ in persist() }
+        .onChange(of: client.isBusy) { busy in
+            if !busy { persist() }
+        }
         .onChange(of: client.activeSessionId) { _ in persist() }
+        .onDisappear { persist() }
         .sheet(isPresented: $showSettings) {
             SettingsView()
                 .environmentObject(store)
