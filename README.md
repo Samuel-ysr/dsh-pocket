@@ -81,9 +81,13 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 >
 > DSH 的 HTTP 服务默认只监听 `127.0.0.1`（只接受本机请求）。手机就算和电脑在同一个 WiFi、IP 完全对，也进不来。中间得做一次转发，手机才摸得到那个端口。
 
-### 让手机连上电脑：Tailscale + 端口转发
+### 让手机连上电脑：Tailscale + 反向代理
 
 不管手机和电脑是不是同一个 WiFi，这套流程都能用。Tailscale 把两边组成一个虚拟局域网，流量走公网但端到端加密，不需要公网 IP、也不用动路由器。
+
+> ⚠️ **常见的坑**：`netsh interface portproxy` 那种「端口转发」**不行**。
+> DSH 会校验 HTTP 的 `Host` 头必须是 loopback，手机把请求转到 `100.x.x.x` 时 Host 也是这个名字，DSH 直接回 `403 forbidden`。
+> 必须先起一个**反向代理，把 Host 改写成 `127.0.0.1:53629`**，DSH 才认。仓库里的 `tools/host-proxy.mjs` 就是干这个的。
 
 **第 1 步：电脑装 Tailscale**
 
@@ -91,26 +95,33 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 winget install --id Tailscale.Tailscale -e --source winget
 ```
 
-装完打开，用 Google / GitHub / Microsoft 账号登录（**记住用哪个，手机要用同一个**）。记下这台机器的 Tailscale 地址，形如 `100.64.x.x`。
-
-**第 2 步：做端口转发**（**管理员身份**开 PowerShell）
-
-把 `100.x.x.x` 换成第 1 步那个地址：
+装完打开，用 Google / GitHub / Microsoft 账号登录（**记住用哪个，手机要用同一个**）。记下这台机器的 Tailscale 地址，形如 `100.64.x.x`：
 
 ```powershell
-netsh interface portproxy add v4tov4 listenaddress=100.x.x.x listenport=53629 connectaddress=127.0.0.1 connectport=53629
+& "C:\Program Files\Tailscale\tailscale.exe" ip -4
 ```
 
-验证：
+> 如果登录时报 `could not pick an IPv6 address: no IP available`，是网卡的 IPv6 被关了。管理员身份开 PowerShell：
+> ```powershell
+> Enable-NetAdapterBinding -Name "WLAN" -ComponentID "ms_tcpip6"
+> Restart-Service Tailscale
+> ```
+> 然后重新登录。
+
+**第 2 步：起反向代理**
+
+把 `100.x.x.x` 换成你的 Tailscale 地址，让代理监听 `53630`、转发到本机 DSH 的 `53629`：
 
 ```powershell
-netsh interface portproxy show v4tov4
+node tools/host-proxy.mjs 100.x.x.x 53630 53629
 ```
 
-能看到那条转发就成了。想撤掉：
+代理会把 `Host` 和 `Origin` 改写成 `127.0.0.1:53629`，HTTP 和 WebSocket（`/api/remote.mux`）都支持。
+
+再放行防火墙（管理员身份）：
 
 ```powershell
-netsh interface portproxy delete v4tov4 listenaddress=100.x.x.x listenport=53629
+New-NetFirewallRule -DisplayName "DSH Proxy 53630 (Tailscale)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 53630 -Profile Any
 ```
 
 **第 3 步：手机装 Tailscale**
@@ -119,17 +130,22 @@ App Store 搜 Tailscale，登**同一个账号**，打开开关。手机上能�
 
 **第 4 步：拿令牌**
 
-DSH 的启动令牌每次启动随机生成，重启就失效。拿它的两个办法：
+DSH 的启动令牌每次启动随机生成，重启就失效。更耐用的是用本机持久签名密钥铸造的会话 Cookie（形如 `dsh-auth-xxxx=v1....`），App 同样认，而且 DSH 重启后依然有效。
 
-- 在电脑上打开 DSH 的网页地址，地址栏里 `?token=` 后面那串就是
-- 或者用 DSH 本机的持久签名密钥生成一个会话 Cookie（形如 `dsh-auth-xxxx=v1....`），App 同样认，而且能在 DSH 重启后继续用一段时间。具体做法见本仓库 `tools/` 下的探测脚本，它们就是靠这个和 DSH 通信的
+仓库里的 `tools/issue-cookie.mjs` 直接生成并自检：
+
+```powershell
+node tools/issue-cookie.mjs 127.0.0.1:53629 .\cookie.txt 20
+```
+
+> 注意寄主地址写 **`127.0.0.1:53629`**（不是 Tailscale 地址）——代理改写 Host 之后，DSH 看到的 authority 就是 loopback。
 
 **第 5 步：填进 App**
 
 | 字段 | 填什么 |
 | --- | --- |
-| 服务器地址 | `http://100.x.x.x:53629`；也可以直接粘整条带 token 的链接 |
-| 令牌 | 第 4 步那串；粘整条链接时可以留空，会自动拆出来 |
+| 服务器地址 | `http://100.x.x.x:53630`（代理的端口，不是 DSH 的 53629） |
+| 令牌 | 第 4 步生成的 Cookie 整串 |
 | 工作目录 | 新会话默认在哪个目录干活，例如 `D:\dsh\workspace` |
 
 点 **测试连接**，显示「电脑上共有 N 个会话」就通了，再点 **保存并连接**。
@@ -137,9 +153,10 @@ DSH 的启动令牌每次启动随机生成，重启就失效。拿它的两个�
 **连不上时按这个顺序查：**
 
 1. 手机 Tailscale 开关是不是开着，两边是不是同一个账号
-2. `netsh interface portproxy show v4tov4` 有没有那条转发
-3. Windows 防火墙有没有放行 53629（第一次监听会弹窗，选「允许专用网络」；没弹就手动加一条入站规则）
-4. 令牌是不是过期了（DSH 重启会换）
+2. 电脑上 `tools/host-proxy.mjs` 那个进程还在不在（关掉黑窗口它就没了）
+3. 防火墙有没有放行 53630
+4. Cookie 是不是过期了（默认 20 天，重新跑一次 `issue-cookie.mjs`）
+5. 直接在电脑上访问 `http://100.x.x.x:53630`，能出 DSH 的页面就说明链路没问题
 
 > 只在同一 WiFi 里用、能接受风险的话，可以把 `listenaddress` 换成局域网 IP（如 `192.168.1.20`）。**别做公网端口映射。**
 
