@@ -1,4 +1,4 @@
-package com.samuel.dshpocket
+﻿package com.samuel.dshpocket
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -197,7 +197,7 @@ private fun ConversationList(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(conversations, key = { it.id }) { conv ->
-                    RowCard {
+                    RowCard(onClick = { onOpen(conv) }) {
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(conv.title, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -216,7 +216,7 @@ private fun ConversationList(
                         IconButton(onClick = { onDelete(conv) }) {
                             Text("删", color = TextFaint, fontSize = 12.sp)
                         }
-                    }.clickable { onOpen(conv) }
+                    }
                 }
             }
         }
@@ -224,11 +224,12 @@ private fun ConversationList(
 }
 
 @Composable
-private fun RowCard(content: @Composable RowScope.() -> Unit) {
+private fun RowCard(onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .background(Card, RoundedCornerShape(16.dp))
+            .clickable { onClick() }
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content
