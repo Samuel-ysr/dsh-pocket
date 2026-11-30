@@ -37,6 +37,23 @@ enum BackendMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 账户余额（DeepSeek /user/balance 的返回）
+struct BalanceInfo: Equatable {
+    var available: Bool
+    var currency: String
+    var total: String
+    var granted: String
+    var toppedUp: String
+
+    var symbol: String {
+        switch currency.uppercased() {
+        case "CNY", "RMB": return "¥"
+        case "USD": return "$"
+        default: return currency + " "
+        }
+    }
+}
+
 /// 连接配置
 struct DshSettings: Codable, Equatable {
     var mode: BackendMode = .dsh

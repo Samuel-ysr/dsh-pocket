@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 
 enum ChatError: LocalizedError {
     case message(String)
@@ -629,6 +629,53 @@ final class ChatClient: ObservableObject {
                 messages[index].text += piece
             }
         }
+    }
+
+    /// 账户余额（DeepSeek 的 /user/balance；其他服务商多半没有这个接口）
+    func fetchBalance(settings: DshSettings) async -> Result<BalanceInfo, Error> {
+        guard !settings.apiKey.isEmpty else {
+            return .failure(ChatError.message("先填 API key"))
+        }
+        guard let url = balanceURL(settings.apiBase) else {
+            return .failure(ChatError.message("API 地址格式不对"))
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
+
+        do {
+            let (data, response) = try await http.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                if status == 404 {
+                    throw ChatError.message("该服务商没有余额查询接口")
+                }
+                throw ChatError.message("查询失败（HTTP \(status)）")
+            }
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let infos = json["balance_infos"] as? [[String: Any]],
+                  let first = infos.first else {
+                throw ChatError.message("余额返回格式不对")
+            }
+            return .success(BalanceInfo(
+                available: json["is_available"] as? Bool ?? false,
+                currency: first["currency"] as? String ?? "",
+                total: first["total_balance"] as? String ?? "0",
+                granted: first["granted_balance"] as? String ?? "0",
+                toppedUp: first["topped_up_balance"] as? String ?? "0"
+            ))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func balanceURL(_ base: String) -> URL? {
+        var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        for suffix in ["/chat/completions", "/chat", "/v1"] where trimmed.hasSuffix(suffix) {
+            trimmed.removeLast(suffix.count)
+        }
+        return URL(string: trimmed + "/user/balance")
     }
 
     private func testAPI(settings: DshSettings) async -> Result<String, Error> {

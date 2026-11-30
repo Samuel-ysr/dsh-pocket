@@ -15,6 +15,9 @@ struct SettingsView: View {
     @State private var testing = false
     @State private var testResult: String?
     @State private var testOK = false
+    @State private var balance: BalanceInfo?
+    @State private var balanceMessage: String?
+    @State private var balanceLoading = false
 
     var body: some View {
         NavigationStack {
@@ -54,9 +57,17 @@ struct SettingsView: View {
                                   secure: true)
 
                             field(title: "模型",
-                                  hint: "例如 deepseek-flash、deepseek-reasoner、gpt-4o-mini",
+                                  hint: "DeepSeek 的两种写法：\n• deepseek-flash —— V4.1 Flash，便宜、快，支持看图（旧名 deepseek-v4-flash 也能用）\n• deepseek-v4-pro —— V4 Pro，纯文本、贵一些\nOpenAI 填 gpt-4o-mini 这类。",
                                   text: $model,
                                   placeholder: "deepseek-flash")
+
+                            HStack(spacing: 8) {
+                                modelChip("deepseek-flash")
+                                modelChip("deepseek-v4-pro")
+                                Spacer()
+                            }
+
+                            balanceCard
                         }
 
                         if let testResult {
@@ -122,6 +133,11 @@ struct SettingsView: View {
             }
         }
         .onAppear(perform: load)
+        .task {
+            if mode == .api, !apiKey.isEmpty {
+                await loadBalance()
+            }
+        }
     }
 
     private var modePicker: some View {
@@ -190,6 +206,105 @@ struct SettingsView: View {
         model = settings.model
     }
 
+    // MARK: - 模型快捷键与余额
+
+    private func modelChip(_ name: String) -> some View {
+        Button {
+            model = name
+        } label: {
+            Text(name)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(model == name ? Color.white : Theme.textDim)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule().fill(model == name
+                                   ? AnyShapeStyle(LinearGradient(colors: [Theme.accent, Theme.accentSoft],
+                                                                  startPoint: .top, endPoint: .bottom))
+                                   : AnyShapeStyle(Theme.card))
+                )
+                .overlay(
+                    Capsule().stroke(Theme.stroke, lineWidth: model == name ? 0 : 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var balanceCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("账户余额")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+
+                Spacer()
+
+                Button {
+                    Task { await loadBalance() }
+                } label: {
+                    if balanceLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("刷新")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                .disabled(balanceLoading)
+            }
+
+            if let balance {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(balance.symbol)\(balance.total)")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.text)
+                    if !balance.available {
+                        Text("余额不足")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.danger)
+                    }
+                }
+                Text("赠送 \(balance.symbol)\(balance.granted) · 充值 \(balance.symbol)\(balance.toppedUp)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.white.opacity(0.35))
+            } else if let balanceMessage {
+                Text(balanceMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("点刷新查询（这是 DeepSeek 的接口，别的服务商可能没有）")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.32))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Theme.stroke, lineWidth: 1)
+                )
+        )
+    }
+
+    private func loadBalance() async {
+        balanceLoading = true
+        balanceMessage = nil
+        let settings = collect()
+        let result = await client.fetchBalance(settings: settings)
+        switch result {
+        case .success(let info):
+            balance = info
+        case .failure(let error):
+            balance = nil
+            balanceMessage = error.localizedDescription
+        }
+        balanceLoading = false
+    }
+
     private func collect() -> DshSettings {
         var settings = store.settings
         settings.mode = mode
@@ -217,6 +332,9 @@ struct SettingsView: View {
         case .success(let message):
             testOK = true
             testResult = message
+            if mode == .api {
+                await loadBalance()
+            }
         case .failure(let error):
             testOK = false
             testResult = error.localizedDescription
