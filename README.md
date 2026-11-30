@@ -69,6 +69,48 @@ ipa 是**未签名**的，iOS 直接装会拒。挑一种签名方式：
 - 同时最多装 3 个自签 App
 - 「不受信任的开发者」提示是正常的，信任一次就好
 
+### Android（apk）
+
+**1. 拿到 APK**
+
+- Release 页面下载 `DshPocket-v0.4.x.apk`
+- 或者仓库 Actions → `build-apk` → 底部 Artifacts 下载
+
+**2. 安装**
+
+1. 手机设置 → 应用 → 特殊权限 → **安装未知应用** → 允许你用来打开 APK 的应用（浏览器 / 文件管理器）
+2. 点 APK 安装，首次可能提示「未经 Play 保护检查」，选**仍然安装**
+3. 桌面出现蓝毛鲸鱼图标
+
+APK 已经用 debug 密钥签过名（v2 签名块），**能直接装、能覆盖升级**，也可以用 `adb install` 装：
+
+```bash
+adb install DshPocket-v0.4.0.apk
+```
+
+> debug 签名只适合自己用。要上架 Google Play 得自己生成正式 keystore 并配置 `signingConfigs`。
+
+**3. 自己构建**
+
+```bash
+cd android
+gradle assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
+```
+
+需要 JDK 17 + Android SDK（compileSdk 34）。没本地环境的话，直接推代码让 GitHub Actions 编，ubuntu runner 上不用额外配。
+
+**4. 两端的差别**
+
+功能完全一致：两种模式、SSE 流式、本地对话历史、余额查询、应用图标。
+
+| | iOS | Android |
+| --- | --- | --- |
+| 拿到方式 | 自己签名（Sideloadly / 爱思） | 直接装 APK |
+| 有效期 | 免费账号 7 天 | 无限（除非卸载） |
+| 构建机 | macOS（CI 用 macos-latest） | Linux/Windows 都行（CI 用 ubuntu-latest） |
+| 体积 | 2.1 MB | 12 MB（Compose 运行时大） |
+
 ---
 
 ## 二、使用
@@ -314,21 +356,42 @@ DSH 模式会把 `sessionId` 一起存下来，下次进同一条对话是**重�
 ### 3.4 代码结构
 
 ```
-Sources/
-  DshPocketApp.swift       入口 + 引导页
-  ConversationListView.swift  对话列表（新建 / 打开 / 左滑删除）
-  ChatView.swift           聊天页（气泡、输入、错误横幅、存档时机）
-  SettingsView.swift       设置页（两种模式切换、测试连接）
-  ChatClient.swift         网络层：DSH 协议 + API SSE（约 600 行，核心）
-  History.swift            对话模型与本地持久化
-  AppSettings.swift        配置模型（UserDefaults）
-  Theme.swift              配色与按钮样式
-project.yml                XcodeGen 工程描述
-.github/workflows/build-ipa.yml   CI：macOS 上编译并打 unsigned ipa
-tools/probe*.mjs           DSH 协议探测脚本（Node）
+Sources/                       iOS（SwiftUI）
+  DshPocketApp.swift           入口 + 引导页
+  ConversationListView.swift   对话列表
+  ChatView.swift               聊天页
+  SettingsView.swift           设置页
+  ChatClient.swift             网络层：DSH 协议 + API SSE
+  History.swift                对话模型与本地持久化
+  AppSettings.swift            配置模型（UserDefaults）
+  Theme.swift                  配色
+
+android/app/src/main/java/com/samuel/dshpocket/   Android（Kotlin + Compose）
+  MainActivity.kt              三屏 UI（列表 / 聊天 / 设置）
+  ChatEngine.kt                网络层：DSH 协议 + API SSE + 余额
+  Store.kt                     配置与对话持久化（SharedPreferences + JSON 文件）
+
+project.yml                    XcodeGen 工程描述
+android/                       Gradle 工程（AGP 8.5 + Compose）
+.github/workflows/build-ipa.yml   CI：macOS 编 ipa
+.github/workflows/build-apk.yml   CI：Ubuntu 编 apk
+tools/                         DSH 协议探测、Host 改写代理、发放 Cookie 的脚本
 ```
 
 ---
+
+### 3.5 Android 版怎么实现的
+
+和 iOS 是同一套协议、同样的五步，只是换了语言和库：
+
+- **HTTP**：OkHttp `Call`，信封一样是 `type=client-request` + `method` + `payload.args`，Cookie 放 `Cookie` 请求头
+- **换令牌**：用一个 `followRedirects(false)` 的 OkHttp client 发 `GET /?token=…`，从响应头取 `Set-Cookie`
+- **事件流**：OkHttp `WebSocket`，连上后发同一帧 `{"type":"open","endpoint":"session/follow"}`，`onMessage` 里解析 snapshot / event
+- **SSE**：`resp.body.source()` 逐行 `readUtf8Line()`，遇到 `data:` 就取 `choices[0].delta.content` 往气泡上追加
+- **存档**：`SharedPreferences` 存配置，`filesDir/conversations.json` 存对话
+- **UI**：Jetpack Compose，配色和 iOS 版一致（`#0E1116` 底 / `#4F8FFF` 主色）
+
+两边的协议代码几乎是逐行对应的，改协议时记得两边一起改。
 
 ## 四、已知限制
 
@@ -337,6 +400,8 @@ tools/probe*.mjs           DSH 协议探测脚本（Node）
 - 只渲染文本：图片、工具调用、审批请求都还没做
 - 没有多设备同步，对话只在这台手机上
 - DSH 的私有协议随版本可能变，升级后可能要跟着改
+- Android 包用 debug 签名，自己用没问题，上架需要换正式 keystore
+- Android 端还没做「一键切模式」的独立入口，模式在设置页里选
 
 ## 五、免责声明
 
